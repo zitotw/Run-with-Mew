@@ -1,0 +1,57 @@
+Coach Mew Noncommercial Share-Alike License 1.0
+SPDX-License-Identifier: LicenseRef-Coach-Mew-NC-SA-1.0
+
+Original project: Coach Mew / Run-with-Mew
+Project credit: Coach Mew / Run-with-Mew by Zito Tseng (@zitotw) and the project contributors
+Original source: https://github.com/zitotw/Run-with-Mew
+
+1. Permission and scope
+
+Each copyright holder grants you permission to use, run, copy, study, modify
+and share their contributions to Coach Mew, worldwide and free of charge, for
+noncommercial purposes under the terms below. This grant covers the project's
+own code, prompts, configuration, documentation and build scripts. Third-party
+materials remain governed by their respective licenses. Runners' credentials,
+activity records and personal files are outside this grant.
+
+2. Noncommercial use
+
+You may use the project and modified versions for your own training and for
+other noncommercial purposes. Commercial use means use directed toward
+commercial advantage or monetary compensation. It includes selling a copy,
+including it in a paid app or subscription, and using it to deliver a paid
+coaching service. This license grants no permission for those uses.
+
+3. Credit and share alike
+
+When you give others a copy of the project or a modified version, keep this
+license and existing copyright and attribution notices. Identify the original
+project, its contributors and its source using the credit and URL above, in a
+place recipients can find, such as the README or About screen. If you changed
+the project, identify the changes as yours.
+
+Share the covered work, including your modifications to it, under this same
+license. Each recipient has permission to modify and share that version again
+on these terms. You may not impose additional terms or technical restrictions
+that prevent recipients from exercising those permissions.
+
+4. Give recipients the editable source
+
+When you share a copy, give its recipients free access at the same time to
+the complete corresponding source for that exact version. Include the source
+with the copy, or supply a working, version-specific download link and keep it
+available while you offer that version. Corresponding source means the form
+used to make changes, including the project's code, prompts, configuration,
+dependency specifications and scripts needed to build and install that version.
+It excludes private runner data, credentials and general-purpose development
+tools. A link to the unmodified original covers only that original version.
+
+If you let others use a modified version as a hosted service, make the same
+credit, license and source offer available to those users. You may keep
+personal changes private while you use them only yourself.
+
+5. Warranty
+
+The software is provided as is. To the extent permitted by applicable law,
+the copyright holders and contributors give no warranty and accept no
+liability for damage arising from its use.

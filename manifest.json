@@ -1,0 +1,30 @@
+{
+  "manifest_version": "0.3",
+  "name": "marathon-coach-demo",
+  "display_name": "喵喵教練 / Coach Mew",
+  "version": "0.9.17",
+  "description": "安排日常跑步或備賽課表、回顧跑步並依個人設定同步 Garmin Connect。",
+  "author": {
+    "name": "Marathon Coach contributors"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server/main.cjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server/main.cjs"
+      ]
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "darwin"
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zitotw/Run-with-Mew.git"
+  },
+  "license": "LicenseRef-Coach-Mew-NC-SA-1.0"
+}

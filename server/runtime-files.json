@@ -1,0 +1,29 @@
+{
+  "worker": [
+    "runner.py",
+    "garmin.py",
+    "garmin.lock",
+    "personal.py",
+    "publish.py",
+    "references.py",
+    "research_terms.json",
+    "daily.py",
+    "worker.py",
+    "updates.py",
+    "run_analysis.py",
+    "point_samples.py",
+    "calendar_review.py",
+    "fitdecode-0.11.0.zip"
+  ],
+  "desktop": [
+    "main.cjs",
+    "coach.cjs",
+    "garmin.cjs",
+    "training.cjs",
+    "runtime.cjs"
+  ],
+  "notices": [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ]
+}
