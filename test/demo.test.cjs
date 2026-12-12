@@ -97,7 +97,7 @@ test('packed extension: handshake, preview, reschedule, restart, split activitie
   assert.equal(entry,path.join(unpack,manifest.server.entry_point));
   const handshake=call(entry,home,'initialize',{protocolVersion:'2025-06-18'}).result;
   assert.equal(handshake.protocolVersion,'2025-06-18');
-  assert.equal(manifest.display_name,'喵喵教練 / Coach Mew');
+  assert.equal(manifest.display_name,'Coach Mew');
   assert.match(handshake.instructions,/中文自稱「喵喵教練」.*「Coach Mew」/);
   assert.ok(call(entry,home,'tools/list',{}).result.tools.some(t=>t.name==='test_workout'));
   function use(name,args={}) {
@@ -166,6 +166,19 @@ test('a recipient can edit and rebuild the exact bundle with its license and sou
   assert.ok(execute('/usr/bin/unzip', ['-p', rebuilt, prompt]).endsWith(addition));
   for (const name of ['LICENSE','THIRD_PARTY_NOTICES.md']) {
     assert.equal(execute('/usr/bin/unzip', ['-p', rebuilt, name]), fs.readFileSync(path.join(root, name), 'utf8'));
+  }
+});
+test('packaging rejects display names and versions that become invalid file names', t => {
+  const unpack = temp(t);
+  execute('/usr/bin/unzip', ['-q', path.join(root, 'dist', bundle), '-d', unpack]);
+  const file = path.join(unpack, 'manifest.json');
+  const original = JSON.parse(fs.readFileSync(file));
+  for (const change of [{display_name:'Coach / Mew'}, {display_name:'Coach: Mew'},
+                        {version:'0.9/18'}, {name:'coach/mew'}]) {
+    fs.writeFileSync(file, JSON.stringify({...original, ...change}));
+    const run = spawnSync('python3', [path.join(unpack, 'scripts/package.py')], {encoding:'utf8'});
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /display_name|version|name/);
   }
 });
 

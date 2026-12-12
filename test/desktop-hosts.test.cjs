@@ -8,7 +8,7 @@ const {execFileSync} = require('node:child_process');
 const {version} = require('../manifest.json');
 
 test('all packaged desktop entries share one plan across separate installs and processes', t => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'Coach Mew desktop test '));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "喵喵 Coach Mew ' & $ desktop test "));
   t.after(() => fs.rmSync(home, {recursive:true, force:true}));
   const dist = path.resolve(__dirname, '../dist');
   function unpack(file, folder) {

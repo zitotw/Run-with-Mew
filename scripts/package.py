@@ -11,6 +11,12 @@ parser.add_argument('--repository', metavar='OWNER/REPO', help='set the release 
 args = parser.parse_args()
 manifest_path = root / 'manifest.json'
 manifest = json.loads(manifest_path.read_bytes())
+if manifest.get('display_name') != 'Coach Mew':
+    parser.error('display_name must be Coach Mew for desktop installation')
+if not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', manifest.get('name', '')):
+    parser.error('name must contain only lowercase ASCII letters, digits and hyphens')
+if not re.fullmatch(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', manifest.get('version', '')):
+    parser.error('version must use three numeric components')
 if args.repository:
     if (not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', args.repository)
             or args.repository.split('/')[1] in ('.', '..')):
@@ -28,6 +34,9 @@ def archive(name, members):
     out.parent.mkdir(exist_ok=True)
     with ZipFile(out, 'w') as package:
         for member, data in members.items():
+            if not all(re.fullmatch(r'[A-Za-z0-9_.-]+', part) and part not in ('.', '..')
+                       for part in member.split('/')):
+                raise ValueError('Invalid package path: ' + member)
             info = ZipInfo(member, (2026, 1, 1, 0, 0, 0))
             info.external_attr = 0o100644 << 16
             package.writestr(info, data, compress_type=ZIP_DEFLATED)

@@ -119,7 +119,9 @@ def verify_bundle(package, release):
     for entry in package.infolist():
         parts = entry.filename.split('/')
         mode = entry.external_attr >> 16
-        check(all(p not in ('', '.', '..') for p in parts) and '\\' not in entry.filename
+        check(all(p not in ('', '.', '..') for p in parts)
+              and not any(c in entry.filename for c in ('\\', ':', '\0'))
+              and all(ord(c) >= 32 and ord(c) != 127 for c in entry.filename)
               and mode >> 12 in (0, 8), '更新包含無效的檔案路徑或類型。')
         total += entry.file_size
     check(total <= 64 * 1024 * 1024, '解壓縮後的更新包過大。')

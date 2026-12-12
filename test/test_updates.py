@@ -310,6 +310,17 @@ with patch('daily.subprocess.run') as launch, patch('runner.connect') as connect
         self.assertFalse(self.plist.exists())
         self.assertFalse(runner.Plan(self.plan.path).s['daily']['enabled'])
 
+    def test_update_rejects_names_with_path_or_control_characters(self):
+        for name in ('../escape', '/absolute', 'server/../escape', 'C:/escape', 'server/name:part',
+                     'server/name\\part', 'server/name\npart'):
+            with self.subTest(name=name):
+                archive = io.BytesIO(self.data)
+                with ZipFile(archive, 'a') as package:
+                    package.writestr(name, b'fixture')
+                archive.seek(0)
+                with ZipFile(archive) as package, self.assertRaises(runner.CoachError):
+                    updates.verify_bundle(package, dict(latest=NEW, repository=REPO))
+
     def test_wrong_hash_or_changed_release_leaves_config_and_worker_intact(self):
         entry = self.install()
         self.seed_legacy_worker(True)
