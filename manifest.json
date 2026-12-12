@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "marathon-coach-demo",
   "display_name": "Coach Mew",
-  "version": "0.9.18",
+  "version": "0.9.19",
   "description": "安排日常跑步或備賽課表、回顧跑步並依個人設定同步 Garmin Connect。",
   "author": {
     "name": "Marathon Coach contributors"

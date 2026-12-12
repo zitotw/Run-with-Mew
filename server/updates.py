@@ -73,8 +73,9 @@ def latest(server=None):
         if version_number(version) <= version_number(current):
             return dict(base, status='up_to_date', latest=version)
         host = os.environ.get('MARATHON_COACH_HOST')
-        name = (f'coach-mew-desktop-v{version}.zip' if host in ('codex', 'antigravity')
-                else f'marathon-coach-v{version}.mcpb')
+        name = f'coach-mew-desktop-v{version}.zip'
+        if host not in ('codex', 'antigravity') and not any(a.get('name') == name for a in release['assets']):
+            name = f'marathon-coach-v{version}.mcpb'  # Releases before the shared ZIP.
         url = f'https://github.com/{repo}/releases/download/{tag}/{name}'
         assets = [a for a in release['assets'] if a.get('name') == name and a.get('state') == 'uploaded']
         check(len(assets) == 1, '此版本尚無可用的安裝包。')
@@ -113,7 +114,8 @@ def monthly_notice(plan, day):
 
 def verify_bundle(package, release):
     names = package.namelist()
-    check(len(names) == len(set(names)) and len(names) <= 256 and 'manifest.json' in names,
+    prefix = 'plugins/coach-mew/' if release.get('asset', '').endswith('.zip') else ''
+    check(len(names) == len(set(names)) and len(names) <= 256 and prefix + 'manifest.json' in names,
           '更新包目錄無效。')
     total = 0
     for entry in package.infolist():
@@ -125,10 +127,12 @@ def verify_bundle(package, release):
               and mode >> 12 in (0, 8), '更新包含無效的檔案路徑或類型。')
         total += entry.file_size
     check(total <= 64 * 1024 * 1024, '解壓縮後的更新包過大。')
-    manifest = json.loads(package.read('manifest.json'))
+    manifest = json.loads(package.read(prefix + 'manifest.json'))
     check(manifest.get('name') == BUNDLE_ID and manifest.get('version') == release['latest']
           and repository(manifest) == release['repository'] and manifest['server']['entry_point'] == 'server/main.cjs'
-          and 'server/main.cjs' in names and 'scripts/install.cjs' in names, '更新包與此擴充、版本或發行來源不符。')
+          and prefix + 'server/main.cjs' in names and prefix + 'scripts/install.cjs' in names,
+          '更新包與此擴充、版本或發行來源不符。')
+    return prefix
 
 
 def apply(version, server=None):
@@ -157,18 +161,23 @@ def apply(version, server=None):
             archive = tmp / release['asset']
             archive.write_bytes(data)
             with ZipFile(archive) as package:
-                verify_bundle(package, release)
+                prefix = verify_bundle(package, release)
                 if scripted:
                     package.extractall(tmp / 'source')
             if scripted:
                 node = os.environ.get('MARATHON_COACH_NODE')
                 check(node and Path(node).is_absolute(), '無法取得執行中的 Node.js。')
-                result = subprocess.run([node, str(tmp / 'source/scripts/install.cjs'), 'install',
+                result = subprocess.run([node, str(tmp / 'source' / prefix / 'scripts/install.cjs'), 'install',
                                          '--from-entry', str(server / 'main.cjs')], capture_output=True, timeout=40)
                 check(result.returncode == 0, result.stderr.decode(errors='replace').strip()[:300] or '更新未完成。')
                 return dict(status='restart_required', version=version, message='請完整退出並重開 Claude Desktop 以載入新版。')
             target = folder / release['asset']
             os.replace(archive, target)
+            if prefix:
+                return dict(status='manual_install_required', version=version, file=str(target),
+                            message='請先在 Claude Extensions 移除舊擴充，再解壓縮 ZIP，執行 '
+                            'node plugins/coach-mew/scripts/install.cjs install，完整重開 Claude。'
+                            '課表和登入資料會保留，若有晨報排程請確認仍啟用。')
             result = subprocess.run(['/usr/bin/open', '-a', 'Claude', str(target)], capture_output=True, timeout=20)
             if result.returncode:
                 return dict(status='manual_install_required', version=version, file=str(target),

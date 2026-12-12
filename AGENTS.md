@@ -1,8 +1,8 @@
 # 安裝協作指引
 
-跑者要求安裝時，在跑者的 Mac 解壓縮桌面 ZIP，依 README 的安裝表處理指定的應用程式。三種入口都從含有 `plugins/` 的資料夾開始。Claude Desktop 另提供可點兩下安裝的 MCPB，同一個入口擇一安裝。需要跑者確認或重開應用程式時，告知剩下的步驟。
+跑者要求安裝時，在跑者的 Mac 解壓縮桌面 ZIP，處理指定的應用程式。三種入口都從含有 `plugins/` 的資料夾開始。Claude Desktop 執行 node plugins/coach-mew/scripts/install.cjs install。需要跑者確認或重開應用程式時，告知剩下的步驟。
 
-若跑者提供原始碼或專案網址，先在專案根目錄執行 `python3 scripts/package.py`，再解壓縮 `dist/` 的當版桌面 ZIP。發布正式版時，同時附上桌面 ZIP 和 MCPB，既有的 Claude 更新流程會讀取 MCPB。
+若跑者提供原始碼或專案網址，先在專案根目錄執行 `python3 scripts/package.py`，再解壓縮 `dist/` 的當版桌面 ZIP。發布正式版只需附上桌面 ZIP，三個平台的更新檢查都優先使用此 ZIP。既有腳本安裝的 Claude 可直接更新；舊 MCPB 安裝需依工具提示轉移至 ZIP 安裝。
 
 僅處理馬拉松教練自己的註冊項目；不要以範例設定覆寫整份應用程式設定，也不要讀取、回傳或發送其他 MCP servers 的設定。安裝成功後，依 MCP 啟動指引與各工具回傳的狀態協助跑者。帳密與驗證碼只在 Mac 的 Garmin 登入視窗輸入。
 

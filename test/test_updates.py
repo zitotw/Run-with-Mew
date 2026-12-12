@@ -74,6 +74,28 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(config['mcpServers']['other'], {'command':'keep'})
         return Path(config['mcpServers'][updates.BUNDLE_ID]['args'][0])
 
+    def test_zip_only_release_updates_script_installs_and_guides_legacy_extensions(self):
+        data = io.BytesIO()
+        with ZipFile(io.BytesIO(self.data)) as old, ZipFile(data, 'w', ZIP_DEFLATED) as new:
+            for name in old.namelist():
+                new.writestr('plugins/coach-mew/' + name, old.read(name))
+        self.data = data.getvalue()
+        asset = f'coach-mew-desktop-v{NEW}.zip'
+        self.url = self.url.replace(ASSET, asset)
+        self.release['assets'] = [dict(name=asset, state='uploaded', size=len(self.data),
+            browser_download_url=self.url, digest='sha256:' + hashlib.sha256(self.data).hexdigest())]
+        with patch.object(updates, 'download', self.download):
+            self.assertEqual(updates.latest(self.checkout / 'server')['asset'], asset)
+            with patch.object(updates.subprocess, 'run') as launch:
+                legacy = updates.apply(NEW, self.checkout / 'server')
+                self.assertEqual(legacy['status'], 'manual_install_required')
+                self.assertTrue(Path(legacy['file']).is_file())
+                launch.assert_not_called()
+            old_entry = self.install()
+            result = updates.apply(NEW, old_entry.parent)
+            self.assertEqual(result['status'], 'restart_required')
+            self.assertEqual(self.handshake(self.configured_entry()), NEW)
+
     def test_desktop_hosts_select_the_zip_for_their_own_installer(self):
         asset = f'coach-mew-desktop-v{NEW}.zip'
         url = self.url.replace(ASSET, asset)
