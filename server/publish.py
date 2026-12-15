@@ -60,7 +60,7 @@ def owned(api,e):
     check(str(r.get('workoutId'))==str(e['wid']) and r.get('description')==e['marker'],"所有權不符，保留遠端課表")
     return r
 
-def reconcile(api,e,save):
+def reconcile(api,e,save, *, retry=False):
     j=e.get('pending')
     if not j:return
     op=j['op']
@@ -81,6 +81,19 @@ def reconcile(api,e,save):
     else:
         rows=[r for r in calendar(api,j['date']) if str(r.get('workoutId'))==str(e['wid'])]
         if op=='schedule':
+            if retry and not rows and not j.get('retried'):
+                # A fresh invocation, never the immediate post-write check. Verify the
+                # template, the vacated slot and the destination before one recovery.
+                check(shape(remote) == e.get('shape'), 'Garmin workout changed. Review before recovery.')
+                old = j.get('from_date')
+                if old and old != j['date']:
+                    check(not any(str(r.get('workoutId')) == str(e['wid']) for r in calendar(api, old)),
+                          'Original workout is still scheduled. Check both dates.')
+                check(not calendar(api, j['date']), 'Destination occupied. Review the Garmin calendar.')
+                e['recovery'] = dict(date=j['date'], from_date=old)
+                del e['pending']
+                save()
+                return
             check(len(rows)==1 and rows[0].get('id'),"排程待核對，暫停重送")
             e.update(date=j['date'],sid=rows[0]['id'])
         else:
@@ -128,7 +141,7 @@ def send(api,registry,key,name,parts,dest,save,cancel=False):
     if dest:check(iso(dest)>=date.today(),"過去課表受保護")
     if cancel and key not in registry:return {'status':'no_schedule'}
     e=registry.setdefault(key,dict(marker='Marathon Coach / '+uuid4().hex))
-    reconcile(api,e,save)
+    reconcile(api,e,save,retry=True)
     old=e.get('date')
     verify_current(api, e)
     if dest and old != dest:
@@ -144,8 +157,11 @@ def send(api,registry,key,name,parts,dest,save,cancel=False):
             reconcile(api,e,save)
     if old and (cancel or old!=dest):
         unschedule(api, e, save)
+    recovery = e.pop('recovery', {})
     if dest and not cancel and dest!=e.get('date'):
         check(not calendar(api,dest),"排程前發現其他活動，已停止")
-        e['pending']=dict(op='schedule',date=dest);save()
+        e['pending']=dict(op='schedule', date=dest, from_date=old or recovery.get('from_date'),
+                          retried=recovery.get('date') == dest)
+        save()
         api.schedule_workout(e['wid'],dest);reconcile(api,e,save)
     return dict(status='verified_connect',workout_id=e.get('wid'),scheduled_date=e.get('date'),watch_receipt='unknown')

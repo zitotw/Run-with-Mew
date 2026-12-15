@@ -15,7 +15,15 @@ If your AI assistant can operate your Mac, send it this request with the project
 
 [Coach Mew releases on GitHub](https://github.com/zitotw/Run-with-Mew/releases)
 
-Requires Node.js 18 and Python 3.12–3.14.
+Requires Node.js 18 or later and Python 3.12–3.14. Download the desktop ZIP and extract it. From the extracted folder, run `node install.cjs doctor` to check your Mac, then choose one app.
+
+| App | Install or upgrade | Uninstall |
+| --- | --- | --- |
+| Codex in ChatGPT | `node install.cjs codex` | `node install.cjs uninstall codex` |
+| Claude Desktop | `node install.cjs claude` | `node install.cjs uninstall claude` |
+| Gemini in Antigravity | `node install.cjs antigravity` | `node install.cjs uninstall antigravity` |
+
+Restart the app. Ask Coach Mew to check your setup. Diagnostics run offline and do not verify Garmin or watch delivery.
 
 ### Getting started
 
@@ -27,15 +35,19 @@ You can use Coach Mew’s default coaching approach, choose a particular trainin
 
 Morning briefings are enabled by default during setup. Coach Mew prepares your plan each morning at 4:00 a.m. local time and includes the week’s schedule on Mondays. With Garmin connected, Coach Mew automatically schedules each workout in Garmin Connect as soon as it generates your plan. Your watch receives the workouts the next time it syncs.
 
+Ask for today's advice to refresh a briefing after a late watch sync. You can also review 8 weeks, 12 weeks or 365 days of training. Interval analysis uses labelled FIT laps or laps aligned to a matched workout. Codex and Antigravity store briefings locally. Claude chat delivery requires a confirmed Cowork schedule.
+
 ### Updates, local data and removal
 
 On the first of each month, Coach Mew checks for updates once when it runs on your Mac. You can also ask it to check at any time. You decide whether to install an update.
 
 Your training plan and briefings are stored in `~/Library/Application Support/MarathonCoach/personal/`. The adjacent `garmin/`, `demo/` and `runtime/` folders contain Garmin components, sample data and the program installed by the script, respectively. Say “Disconnect Garmin” to remove the login credentials saved on your Mac.
 
+Coach Mew keeps up to three previous local saves. Ask it to list available backups if your plan is missing or damaged. Restoring requires your approval and pauses automatic publishing until you review the Garmin calendar.
+
 To remove Coach Mew, tell your AI assistant “Check how Coach Mew was installed, then remove it and keep my running records.”
 
-You can also remove it manually.
+The installer keeps your running records. For older installations, you can also remove it manually.
 
 | Installation | How to remove it |
 | --- | --- |
@@ -69,7 +81,15 @@ Garmin Coach的課表常常不切實際，市面上的教練軟體則是幾乎�
 
 [喵喵教練GitHub版本下載頁](https://github.com/zitotw/Run-with-Mew/releases)
 
-需要Node.js 18及Python 3.12–3.14。
+需要Node.js 18以上及Python 3.12–3.14。下載桌面版ZIP並解壓縮後，可在資料夾內執行 `node install.cjs doctor` 檢查環境，再選擇要使用的AI。
+
+| 平台 | 安裝或升級 | 移除 |
+| --- | --- | --- |
+| ChatGPT內的Codex | `node install.cjs codex` | `node install.cjs uninstall codex` |
+| Claude Desktop | `node install.cjs claude` | `node install.cjs uninstall claude` |
+| Antigravity內的Gemini | `node install.cjs antigravity` | `node install.cjs uninstall antigravity` |
+
+重開應用程式後，可以請喵喵教練檢查設定進度。環境診斷會在本機執行，Garmin連線和手錶收件需另外確認。
 
 ### 初次使用
 
@@ -80,6 +100,8 @@ Garmin Coach的課表常常不切實際，市面上的教練軟體則是幾乎�
 
 初次設定會預設開啟晨報。喵喵教練預設每天當地時間清晨4點整理當天的跑步規劃，週一也會整理當週課表。連上Garmin後，喵喵教練一產生正式課表，就會自動把訓練排進Garmin Connect。手錶下次同步時就會收到。
 
+如果手錶在晨報產生後才同步，直接問「今天怎麼跑？」就會重新查詢。也可以回顧近8週、12週或365天的跑量。間歇分析會使用有標記的FIT分圈，或與已配對課表吻合的分圈。Codex和Antigravity的晨報可在對話中調閱。Claude要在聊天視窗收到晨報，需要確認Cowork排程。
+
 ### 更新、資料與移除
 
 每月1日，喵喵教練在Mac上執行時會自動檢查一次新版。你也可以隨時請教練檢查，由你決定是否安裝。
@@ -87,8 +109,10 @@ Garmin Coach的課表常常不切實際，市面上的教練軟體則是幾乎�
 個人課表與晨報存在`~/Library/Application Support/MarathonCoach/personal/`。同一層的`garmin/`、`demo/`和`runtime/`分別存放Garmin元件、範例資料和腳本安裝的程式。說「中斷Garmin連線」可以移除本機登入憑證。
 
 
+喵喵教練會保留最近三次存檔前的本機備份。檔案遺失或損毀時，可請教練列出能復原的備份。復原需要你同意，並會暫停自動發布，方便你先核對Garmin行事曆。
+
 如果你想移除喵喵教練，可以跟AI說「幫我確認安裝方式，移除喵喵教練，保留我的跑步紀錄。」
-或如果你需要用手動移除，可以參考下表：
+舊版也能依照下表手動移除。
 
 | 安裝方式 | 如何移除 |
 | --- | --- |

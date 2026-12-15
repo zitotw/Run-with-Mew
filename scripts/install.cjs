@@ -14,21 +14,7 @@ function owned(entry) {
   return typeof p==='string' && path.dirname(path.dirname(p))===runtime &&
     /^[0-9a-f]{64}$/.test(path.basename(path.dirname(p))) && path.basename(p)==='main.cjs';
 }
-function probe(command,server){
-  const home=fs.mkdtempSync(path.join(os.tmpdir(),'marathon-probe-'));
-  try {
-    const requests=[
-      {id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'install-check',version:'1'}}},
-      {method:'notifications/initialized'},{id:2,method:'tools/list'},{id:3,method:'tools/call',params:{name:'get_demo_week',arguments:{}}}
-    ];
-    const r=spawnSync(command,[server],{encoding:'utf8',timeout:10000,env:{...process.env,HOME:home},
-      input:requests.map(x=>JSON.stringify({jsonrpc:'2.0',...x})).join('\n')+'\n'});
-    if(r.status!==0) throw Error('MCP 服務啟動失敗');
-    const [init,list,week]=r.stdout.trim().split('\n').map(x=>JSON.parse(x));
-    if(init.result?.serverInfo?.name!==key || !['runner_week','plan_preview','test_workout','get_latest_garmin_run'].every(name=>list.result?.tools?.some(t=>t.name===name)) ||
-      !JSON.parse(week.result.content[0].text).sample) throw Error('MCP 自我檢查失敗');
-  } finally {fs.rmSync(home,{recursive:true,force:true});}
-}
+const {probeServer:probe}=require('../server/probe.cjs');
 function readConfig(){
   try { return fs.readFileSync(cfg,'utf8'); } catch(e){if(e.code==='ENOENT') return null; throw e;}
 }
@@ -40,7 +26,7 @@ async function main() {
   if(action==='check'){
     const entry=JSON.parse(readConfig()||'{}').mcpServers?.[key];
     if(!owned(entry)) throw Error('尚未註冊本機安裝版本');
-    probe(entry.command,entry.args[0]); console.log('Claude Desktop 設定與範例 MCP 自我檢查通過。');return;
+    probe(entry.command,entry.args[0]); console.log('Claude Desktop 設定與個人課表 MCP 自我檢查通過。');return;
   }
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   const lock=cfg+'.marathon-install.lock';
@@ -99,7 +85,19 @@ async function main() {
     fs.writeFileSync(tmp,JSON.stringify(config,null,2)+'\n',{flag:'wx',mode:0o600});
     if(readConfig()!==original)throw Error('Claude 設定剛被其他程式修改，請重試。');
     fs.renameSync(tmp,cfg);
-    if(installed) refreshWorker(installed);
+    if(installed) {
+      try { refreshWorker(installed); }
+      catch (error) {
+        if (readConfig()===JSON.stringify(config,null,2)+'\n') {
+          if (original===null) fs.unlinkSync(cfg);
+          else {
+            fs.writeFileSync(tmp,original,{flag:'wx',mode:0o600});
+            fs.renameSync(tmp,cfg);
+          }
+        }
+        throw error;
+      }
+    }
     console.log(action==='install'?'安裝完成。請完整退出並重新開啟 Claude Desktop。':
       sharedSchedule?'已取消 Claude 註冊。其他入口沿用本機晨報排程。':'已取消 Claude 註冊並停用本機晨報，跑者紀錄已保留。');
   } finally {if(tmp)fs.rmSync(tmp,{force:true}); fs.closeSync(lockFd);}

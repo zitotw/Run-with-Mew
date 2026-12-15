@@ -9,7 +9,7 @@ class WeeklyPlanningTest(CalendarCase):
         self.assertEqual(result['races'],[race])
         with self.assertRaisesRegex(runner.CoachError,'時段'):
             self.call('plan_preview',version=result['version'],reason='training',changes=[])
-        updated=self.call('runner_profile',availability='Saturday')
+        updated=self.call('runner_profile',version=result['version'],availability='Saturday')
         args=dict(version=updated['version'],reason='ready',changes=[session('Easy',day(1))])
         self.assertEqual(self.call('plan_preview',**args)['publication_destination'],'garmin_connect')
         self.assertEqual(self.call('plan_preview',**args,local_only=True)['publication_destination'],'local_only')
@@ -43,15 +43,15 @@ class WeeklyPlanningTest(CalendarCase):
         self.assertEqual(after['races'], [])
 
     def test_event_stays_optional_until_designated_as_target(self):
-        self.call('runner_profile', races=[], availability='週三', goal='維持規律', limits='平日最多半小時')
+        self.call('runner_profile', version=self.plan.s['version'], races=[], availability='週三', goal='維持規律', limits='平日最多半小時')
         self.adopt([session('平日跑', day(4), 20)])
         steady = self.call('runner_week', start=day(0))
         self.api.writes.clear()
         half = dict(name='半馬', km=21.0975, date=day(100), role='secondary')
-        casual = self.call('runner_profile', races=[half])
+        casual = self.call('runner_profile', version=self.plan.s['version'], races=[half])
         self.assertEqual(casual['planning_mode'], 'weekly')
         target = dict(half, role='primary')
-        self.call('runner_profile', races=[target])
+        self.call('runner_profile', version=self.plan.s['version'], races=[target])
         prep = self.call('runner_week', start=day(0))
         self.assertEqual(prep['planning_mode'], 'race')
         self.assertIn('以主要賽事倒推', prep['guide'])
@@ -60,7 +60,7 @@ class WeeklyPlanningTest(CalendarCase):
         self.assertEqual(self.api.writes, [])
         self.adopt([], season='以半馬倒推', reason='採用賽季方向')
         stale = self.call('plan_preview', version=self.plan.s['version'], changes=[], reason='賽季草案')
-        self.call('runner_profile', races=[])
+        self.call('runner_profile', version=self.plan.s['version'], races=[])
         self.plan = runner.Plan(self.path)
         with self.assertRaisesRegex(runner.CoachError, '過期'):
             self.call('plan_accept', draft_key=stale['preview']['key'])

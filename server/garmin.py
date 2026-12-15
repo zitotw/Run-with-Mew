@@ -283,6 +283,8 @@ if __name__ == "__main__":
     os.environ.pop("GARMINTOKENS", None)
     try:
         response = main(sys.argv[1])
+    except PermissionError:
+        response = dict(status='local_error', message='This process cannot access Coach Mew storage. Check macOS or workspace permissions.')
     except Exception:
         response = {"status":"local_error","message":"本機連線元件無法完成操作。"}
     print(json.dumps(response))

@@ -22,7 +22,7 @@ class FirstPlanTest(unittest.TestCase):
         })
         self.api = Mock(profile_id=1)
         self.connect = self.enter_patch("runner.connect", return_value=self.api)
-        self.send = self.enter_patch("personal.send", return_value={"status": "verified_connect"})
+        self.send = self.enter_patch("publication_queue.send", return_value={"status": "verified_connect"})
 
     def enter_patch(self, target, **kwargs):
         mocked = patch(target, **kwargs)

@@ -13,14 +13,20 @@
     "run_analysis.py",
     "point_samples.py",
     "calendar_review.py",
-    "fitdecode-0.11.0.zip"
+    "fitdecode-0.11.0.zip",
+    "storage.py",
+    "insights.py",
+    "activity_sync.py",
+    "publication_queue.py",
+    "prompts.json"
   ],
   "desktop": [
     "main.cjs",
     "coach.cjs",
     "garmin.cjs",
     "training.cjs",
-    "runtime.cjs"
+    "runtime.cjs",
+    "probe.cjs"
   ],
   "notices": [
     "LICENSE",

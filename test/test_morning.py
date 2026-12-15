@@ -37,6 +37,8 @@ class MorningTest(CalendarCase):
                              prepared['release'])
             self.assertNotIn('release', self.morning(first + timedelta(days=1))['message'])
             lookup.assert_called_once()
+            record = self.plan.s['briefing_delivery'][str(first.date())]
+            daily.confirm_delivery(self.plan, str(first.date()), record['id'], 'host_receipt')
             self.assertNotIn('release', self.morning(first.replace(year=2027, month=1))['message'])
             self.assertEqual(lookup.call_count, 2)
 

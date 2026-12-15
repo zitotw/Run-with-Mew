@@ -13,7 +13,7 @@ def covers(window, start, end):
 
 def total_or_unknown(records, field):
     values=[r.get(field) for r in records]
-    if any(v is None for v in values):
+    if any(v is None for v in values) or any(field in r.get('cached_fields', {}) for r in records):
         return None
     return round(sum(values),3)
 
@@ -26,7 +26,7 @@ def comparison(state, day):
     day_runs = [r for r in state['runs'].values() if r['start'][:10]==key]
     runs = sorted((r for r in day_runs if not r.get('absent_since')), key=lambda r:r['start'])
     candidates = [r['id'] for r in runs if r['id'] not in used]
-    row = dict(date=key, session=session, activity_ids=[r['id'] for r in runs], matched_ids=matched,
+    row = dict(date=key, session=session, cached_fields=sorted({k for r in runs for k in r.get('cached_fields', {})}), activity_ids=[r['id'] for r in runs], matched_ids=matched,
                absent_ids=[r['id'] for r in day_runs if r.get('absent_since')],
                unmatched_ids=candidates, recorded_seconds=total_or_unknown(runs,'seconds'),
                recorded_km=total_or_unknown(runs,'km'))
@@ -48,6 +48,7 @@ def comparison(state, day):
             row.update(status='match_needs_review', missing_matched_ids=missing)
             return row
         actual = [state['runs'][i] for i in matched]
+        row['matched_cached_fields'] = sorted({k for r in actual for k in r.get('cached_fields', {})})
         row['matched_seconds'] = total_or_unknown(actual,'seconds')
         row['matched_km'] = total_or_unknown(actual,'km')
         if set(planned)=={'seconds'} and row['matched_seconds'] is not None:

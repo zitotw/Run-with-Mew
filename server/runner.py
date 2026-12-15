@@ -13,9 +13,11 @@ import garmin as g
 import daily
 import references
 import updates
+import storage
+from insights import feedback_context, intervals
 from run_analysis import fetch_fit, visible_run, garmin_profile_zones, read_activity_zones
 from personal import Plan, now
-from publish import CoachError, check, iso, send
+from publish import CoachError, check, iso, send, calendar
 
 def connect(plan):
     check((g.AUTH/'garmin_tokens.json').is_file(),"尚未連接 Garmin，請先使用 connect_garmin")
@@ -60,6 +62,15 @@ def inspect_run(plan,api,key):
         if activity['sensor_quality']['hr']=='excluded':
             lap.pop('averageHR',None)
             lap.pop('maxHR',None)
+    if 'intervals' not in activity and 1 < len(result['splits']) < 200:
+        matched = next((k for k,ids in plan.s['matches'].items() if ids == [key]), None)
+        steps = plan.s['sessions'].get(matched,{}).get('steps')
+        laps = [dict(total_timer_time=x.get('duration'), total_distance=x.get('distance'),
+                     avg_heart_rate=x.get('averageHR')) for x in result['splits']]
+        analysis = intervals(laps,steps,speed=activity['sensor_quality']['speed']!='excluded',
+                             hr=activity['sensor_quality']['hr']!='excluded')
+        if analysis:
+            activity['intervals'] = dict(analysis, data_source='garmin_splits')
     return result
 
 def get_hr_zones(plan, args):
@@ -71,17 +82,52 @@ def get_hr_zones(plan, args):
     return profile
 
 
+def setup_status(plan):
+    state = plan.s
+    config = state.get('daily')
+    saved = (g.AUTH/'garmin_tokens.json').is_file()
+    pending = []
+    if not config:
+        pending.append('set_daily_sync')
+    elif config.get('enabled') and not (Path.home()/'Library/LaunchAgents'/(daily.LABEL+'.plist')).is_file():
+        pending.append('repair_daily_sync')
+    if saved and not state.get('year_history_synced'):
+        pending.append('sync_runs')
+    if not state['availability'].strip():
+        pending.append('availability_for_planning')
+    return dict(version=state['version'], python=sys.version.split()[0], session_saved=saved, pending_release=updates.pending_notice(plan), pending=pending,
+                garmin_optional=True, race_optional=True, briefing_configured=bool(config),
+                briefing_enabled=bool(config and config['enabled']),
+                first_history_imported=bool(state.get('year_history_synced')))
+
+
+def publication_status(plan):
+    state = plan.s
+    items = []
+    for key, session in state['sessions'].items():
+        remote = state['registry'].get(key, {})
+        queued = key in state['queue']
+        pending = remote.get('pending')
+        if not queued and not pending and iso(session['date']) < date.today():
+            continue
+        items.append(dict(session_id=key, date=session['date'], cancelled=session['removed'],
+                          queued=queued, last_verified_date=remote.get('date'),
+                          needs_review=bool(pending), operation=(pending or {}).get('op')))
+    return dict(items=items, auto=state['auto'], watch_receipt='unknown')
+
+
 def runner_week(plan, args):
     today = date.today()
     monday = today - timedelta(days=today.weekday())
     week = plan.context(args.get('start', str(monday)))
     guide = references.PLAN_GUIDES[week['planning_mode']] + '\n' + references.GUIDE
-    return dict(week, hr_zones=plan.s.get('hr_zones') or plan.s.get('garmin_zone_profile', {}).get('settings'), guide=guide, evidence=references.EVIDENCE, daily=plan.s.get('daily'))
+    return dict(week, setup=setup_status(plan), pending_release=updates.pending_notice(plan),
+                runner_context=feedback_context(plan.s,today), hr_zones=plan.s.get('hr_zones') or plan.s.get('garmin_zone_profile', {}).get('settings'), guide=guide, evidence=references.EVIDENCE, daily=plan.s.get('daily'))
 
 
 def publish_plan(plan, result, *, limit=None):
     state = plan.s
-    if state['queue'] and state['auto'] and not result['local_only']:
+    if result.get('changed_sessions') and state['queue'] and state['auto'] and not result['local_only']:
         try:
             result['delivery'] = plan.flush(connect(plan), limit=len(state['queue']) if limit is None else limit)
         except Exception as err:
@@ -92,6 +138,7 @@ def publish_plan(plan, result, *, limit=None):
 
 
 def generate_plan(plan, args):
+    check(args['changes'] or args.get('season',plan.s['season']) != plan.s['season'], 'No changes to save.')
     prepared = plan.prepare_draft(args, sources=references.decision_sources(plan.s, args))
     result = plan.commit(prepared['preview'])
     result['publication_destination'] = prepared['publication_destination']
@@ -129,6 +176,32 @@ def save_review(plan, args):
     state['history'].append(record)
     plan.save()
     return record
+
+
+def watch_trial(plan, args):
+    """One isolated test only, with local confirmation before the first write."""
+    api = connect(plan)
+    key = 'watch-test-v0920'
+    registry = plan.s['registry']
+    entry = registry.get(key, {})
+    if args.get('cancel'):
+        return send(api, registry, key, '', [], None, plan.save, cancel=True)
+    if entry.get('date'):
+        from publish import verify_current
+        verify_current(api, entry)
+        return dict(status='already_scheduled', scheduled_date=entry['date'], watch_receipt='unknown')
+    occupied = {v['date'] for v in plan.s['sessions'].values() if not v['removed']}
+    upcoming = (str(date.today()+timedelta(days=i)) for i in range(1,15))
+    destination = entry.get('trial_date') or next((d for d in upcoming if d not in occupied and not calendar(api,d)),None)
+    check(destination and destination not in occupied, 'No free test date. Existing workouts preserved.')
+    iso(destination)
+    confirm('Coach Mew Test · 5 min · ' + destination + ' · Garmin Connect?')
+    if not entry:
+        from uuid import uuid4
+        registry[key] = dict(marker='Coach Mew Test '+uuid4().hex, trial_date=destination)
+        plan.save()
+    return send(api, registry, key, 'Coach Mew Test', [dict(kind='run',unit='seconds',value=300)],
+                destination, plan.save)
 
 
 def test_workout(plan, args):
@@ -170,29 +243,35 @@ def morning_report(plan, args, *, for_chat=False):
 # These handlers only read the last atomically saved runner.json.
 SNAPSHOT_TOOLS = {
     'runner_week': runner_week,
+    'setup_status': lambda plan,args: setup_status(plan),
+    'publication_status': lambda plan,args: publication_status(plan),
+    'zone_history': lambda plan,args: dict(history=plan.s.get('zone_history',[])),
     'training_review': lambda plan, args: plan.review(args.get('focus')),
     'briefing_history': lambda plan, args: daily.history(plan, **args),
 }
 
 TOOLS = {
     **SNAPSHOT_TOOLS,
+    'today_advice': lambda plan,args: daily.today_advice(plan,datetime.now().astimezone(),connect),
+    'confirm_update_notice': updates.confirm_notice,
     'runner_profile': Plan.profile,
-    'runner_feedback': lambda plan, args: plan.record_feedback(args['date'], args['note']),
+    'runner_feedback': lambda plan, args: plan.record_feedback(args['date'],args['note'],args.get('scope'),args.get('until')),
     'plan_preview': lambda plan, args: plan.draft(args, sources=references.decision_sources(plan.s, args)),
     'plan_generate': generate_plan,
     'plan_accept': lambda plan, args: publish_plan(plan, plan.adopt(args['draft_key']), limit=5),
     'publish_pending': lambda plan, args: plan.flush(connect(plan)),
     'publishing_preference': lambda plan, args: plan.set_publishing(args['enabled']),
     'record_skipped_session': lambda plan, args: plan.set_skipped(args['session_id'], args['skipped']),
-    'match_runs': lambda plan, args: plan.match(args['session_id'], args['activity_ids'], args.get('replace', False)),
+    'match_runs': lambda plan, args: plan.match(args['session_id'], args['activity_ids'], args.get('replace', False), args.get('cross_date_confirmed',False)),
     'sync_runs': sync_runs,
     'run_details': lambda plan, args: inspect_run(plan, connect(plan), args['activity_id']),
     'get_hr_zones': get_hr_zones,
     'set_hr_zones': Plan.set_hr_zones,
-    'sensor_quality': lambda plan, args: plan.set_sensor_quality(args['sensor'], args['status']),
+    'sensor_quality': lambda plan, args: plan.set_sensor_quality(args['sensor'],args['status'],args.get('activity_id')),
     'activity_terrain': lambda plan, args: plan.set_terrain(args['activity_id'], args['terrain']),
     'save_review': save_review,
     'test_workout': test_workout,
+    'watch_trial': watch_trial,
     'choose_training_file': references.choose_training_file,
     'read_training_section': references.read_training_section,
     'method_preview': references.method_preview,
@@ -215,12 +294,12 @@ def dispatch(plan, operation, args):
 
 
 def main(operation, args):
-    if operation == 'check_coach_update':
-        if not args.get('automatic'):
-            return updates.latest()
-        if date.today().day != 1:
-            return dict(status='quiet')
+    if operation == 'check_coach_update' and not args.get('automatic'):
+        return updates.latest()
+
     path = g.ROOT.parent / 'personal' / 'runner.json'
+    if operation == 'backup_status':
+        return storage.status(path)
     if operation in SNAPSHOT_TOOLS:
         return dispatch(Plan(path), operation, args)
     g.ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -235,10 +314,12 @@ def main(operation, args):
     with lock:
         if operation == 'check_coach_update':
             plan = Plan(path)
-            notice = updates.monthly_notice(plan, date.today())
+            notice = updates.monthly_notice(plan, date.today()) or updates.pending_notice(plan)
             if notice:
                 plan.save()
             return dict(status='notice', release=notice) if notice else dict(status='quiet')
+        if operation == 'restore_backup':
+            return storage.restore(path, args)
         if operation == 'apply_coach_update':
             return updates.apply(args['version'])
         return dispatch(Plan(path), operation, args)
@@ -253,6 +334,8 @@ if __name__ == '__main__':
         result = main(operation, args)
     except CoachError as error:
         result = dict(status='blocked', message=str(error))
+    except PermissionError:
+        result = dict(status='error', message='Coach Mew cannot access local storage. Check app or workspace permissions.')
     except (ValueError, KeyError, TypeError):
         result = dict(status='error', message='輸入、文件或遠端回應格式不符，請檢查後重試。')
     except Exception:

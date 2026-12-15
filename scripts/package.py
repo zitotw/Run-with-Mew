@@ -24,7 +24,7 @@ if args.repository:
     manifest['repository'] = dict(type='git', url=f'https://github.com/{args.repository}.git')
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
 catalog = json.loads((root / 'server/runtime-files.json').read_text())
-files = ['manifest.json', 'README.md', 'AGENTS.md', 'scripts/install.cjs', 'scripts/package.py',
+files = ['manifest.json', 'README.md', 'AGENTS.md', 'scripts/install.cjs', 'scripts/desktop.cjs', 'scripts/package.py',
          'scripts/start-mcp.sh', *catalog['notices']]
 files += ['server/' + name for name in ['runtime-files.json', *catalog['worker'], *catalog['desktop']]]
 
@@ -74,6 +74,8 @@ marketplace = {'name': 'run-with-mew', 'plugins': [
     {'name': name, 'source': {'source': 'local', 'path': './' + folder},
      'policy': {'installation': 'AVAILABLE', 'authentication': 'ON_INSTALL'}, 'category': 'Productivity'}]}
 archive(f'coach-mew-desktop-v{version}.zip', {
+    'install.cjs': payload['scripts/desktop.cjs'],
+    'AGENTS.md': payload['AGENTS.md'],
     '.agents/plugins/marketplace.json': metadata(marketplace),
     **{doc: payload[doc] for doc in ['README.md', *catalog['notices']]},
     **{folder + '/' + member: data for member, data in plugin_files.items()}})

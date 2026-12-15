@@ -19,15 +19,9 @@ EVIDENCE=[
       finding="兩組均改善；主要組間差異未達顯著。",application="以容易跑為主是起始教練選擇；不可據此固定每人的強度比例。"),
  dict(reading_status='curated_summary',pmid="40623829",url="https://pubmed.ncbi.nlm.nih.gov/40623829/",population="5,205 位成年跑者，觀察性世代研究",
       finding="單次距離相對近期最長跑的增幅與過度使用傷害率相關。",application="檢查長跑增幅、經驗與恢復。研究無法給個人安全保證。")]
-PLAN_GUIDES = {
-    'weekly': '依跑者這週的時段與近期活動逐日安排。只想開始跑也可以；時段未定的日子先留白。跑完依實際負擔、感受和下週行程再調整。',
-    'race': '以主要賽事倒推基礎、專項與賽前減量，其他賽事也安排恢復。近期逐日列出，遠期用分週目標表示。',
-}
-GUIDE="""先確認近期實際可恢復的頻率、跑量、最長跑與可用時間；缺資料先建立基線。
-在課表中列出週總時間、重要課及休息日。缺課不自動補，單次異常不逕改整個賽季。
-跑後比對預期與實際的時長、強度、主觀費力、分段和恢復。分清研究發現、個人資料及教練選擇。
-先釐清不適或臨床限制，尊重跑者最新回饋。一般化英文問題可搜尋 PubMed，核對族群與結果，也列出限制。
-上傳素材只供教練參考。將書籍主張連結頁碼或章節，先確認哪些原則採用，再提議課表變更。"""
+PROMPTS = json.loads(Path(__file__).with_name('prompts.json').read_bytes())
+PLAN_GUIDES = PROMPTS['modes']
+GUIDE = PROMPTS['guide']
 
 RESEARCH_TERMS = json.loads(Path(__file__).with_name('research_terms.json').read_bytes())
 

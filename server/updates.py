@@ -105,11 +105,34 @@ def monthly_notice(plan, day):
     plan.s.pop('next_release_check', None)
     plan.save()
     release = latest()
-    notices = plan.s.setdefault('release_notices', [])
-    if release['status'] == 'available' and release['latest'] not in notices:
-        notices.append(release['latest'])
-        return dict(version=release['latest'], summary=release['summary'])
+    if release['status'] == 'available' and release['latest'] not in plan.s.get('release_notices', []):
+        notice = dict(version=release['latest'], summary=release['summary'])
+        plan.s['pending_release'] = notice
+        plan.save()
+        return notice
+    if release['status'] == 'up_to_date' and plan.s.pop('pending_release', None):
+        plan.save()
     return None
+
+
+def pending_notice(plan):
+    notice = plan.s.get('pending_release')
+    if notice and notice['version'] not in plan.s.get('release_notices', []):
+        current = json.loads(manifest_path(SERVER).read_bytes())['version']
+        if version_number(notice['version']) > version_number(current):
+            return notice
+
+
+def confirm_notice(plan, args):
+    version = args['version']
+    check(args.get('evidence') in ('runner_acknowledged','host_receipt'), 'Delivery evidence required.')
+    if version in plan.s.get('release_notices', []):
+        return dict(status='already_confirmed')
+    check((plan.s.get('pending_release') or {}).get('version') == version, 'Unknown release notice.')
+    plan.s.setdefault('release_notices', []).append(version)
+    del plan.s['pending_release']
+    plan.save()
+    return dict(status='confirmed')
 
 
 def verify_bundle(package, release):
@@ -128,7 +151,7 @@ def verify_bundle(package, release):
         total += entry.file_size
     check(total <= 64 * 1024 * 1024, '解壓縮後的更新包過大。')
     manifest = json.loads(package.read(prefix + 'manifest.json'))
-    check(manifest.get('name') == BUNDLE_ID and manifest.get('version') == release['latest']
+    check(manifest.get('display_name') == 'Coach Mew' and manifest.get('name') == BUNDLE_ID and manifest.get('version') == release['latest']
           and repository(manifest) == release['repository'] and manifest['server']['entry_point'] == 'server/main.cjs'
           and prefix + 'server/main.cjs' in names and prefix + 'scripts/install.cjs' in names,
           '更新包與此擴充、版本或發行來源不符。')

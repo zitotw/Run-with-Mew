@@ -63,7 +63,7 @@ print(json.dumps(packaged_runner.main(sys.argv[1], json.load(sys.stdin))))
     const started = path.join(home, 'import-started');
     for (let i = 0; i < 250 && !fs.existsSync(started); i++) await delay(20);
     assert.ok(fs.existsSync(started));
-    use(3, 'runner_profile', {availability:'Sunday'});
+    use(3, 'runner_profile', {availability:'Sunday', version:1});
     request(4, 'ping');
     request(5, 'tools/list');
     use(6, 'runner_week');
@@ -240,7 +240,7 @@ test('packed runner keeps single-session changes separate from recurring prefere
   const firstWeek = use('runner_profile', {availability:'週四'});
   assert.equal(firstWeek.planning_mode, 'weekly');
   assert.deepEqual(firstWeek.races, []);
-  use('runner_profile', settings);
+  use('runner_profile', {...settings, version:firstWeek.version});
   const steps = [{kind:'warmup',unit:'seconds',value:300},{kind:'run',unit:'seconds',value:1500,pace:[360,390]}];
   function week(offset = 0) { return use('runner_week', {start:dateLater(offset)}); }
   function adopt(changes, reason) {
@@ -269,7 +269,7 @@ test('packed runner keeps single-session changes separate from recurring prefere
   assert.equal(use('runner_profile', {goal:'過期',version:moved.version}, true).status, 'blocked');
   assert.equal(use('runner_profile', {races:races.map(r => ({...r, role:'primary'})),goal:'意外變更'}, true).status, 'blocked');
   assert.deepEqual(week(), after);
-  use('runner_profile', {goal:''});
+  use('runner_profile', {goal:'', version:after.version});
   assert.equal(week().goal, '');
   assert.equal(week().limits, settings.limits);
 });

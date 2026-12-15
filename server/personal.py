@@ -1,14 +1,14 @@
 """Runner-owned plan and activity summaries. Called under one local operation lock."""
 from datetime import date, datetime, timedelta
 import hashlib
-import json
-import os
-from pathlib import Path
-import tempfile
+import storage
+from activity_sync import ActivitySync
+from publication_queue import PublicationQueue
+from insights import feedback_context, trends
 from uuid import uuid4
-from run_analysis import garmin_profile_zones, number, visible_run
+from run_analysis import number, visible_run
 from calendar_review import covers, local_window, calendar_context, data_quality, total_or_unknown
-from publish import CoachError, build, check, iso, open_rotation, send
+from publish import CoachError, build, check, iso
 
 def now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
@@ -16,40 +16,18 @@ def now():
 def primary_race(races):
     return next((race for race in races if race['role'] == 'primary'), None)
 
-def publication_groups(keys, sessions, registry):
-    """Move the occupant of a destination first. A cycle must free one slot."""
-    occupants = {registry[k]['date']: k for k in keys if registry.get(k, {}).get('date')}
-    visited = set()
-    for start in keys:
-        path = []
-        position = {}
-        key = start
-        while key is not None and key not in visited:
-            visited.add(key)
-            position[key] = len(path)
-            path.append(key)
-            item = sessions[key]
-            occupant = None if item['removed'] else occupants.get(item['date'])
-            key = None if occupant == key else occupant
-        if key in position:
-            cycle_start = position[key]
-            yield path[cycle_start:][::-1]
-            path = path[:cycle_start]
-        for key in reversed(path):
-            yield [key]
-
-
-class Plan:
+class Plan(ActivitySync, PublicationQueue):
     def __init__(self,path):
         path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         self.path=path
-        self.s=json.loads(path.read_text()) if path.exists() else dict(
+        check(path.exists() or not any(storage.backup(path,i).exists() for i in (1,2,3)),
+              'Runner file missing. Review backup_status and restore_backup before making changes.')
+        self.s=storage.load(path) if path.exists() else dict(
             version=0,races=[],availability='',limits='',baseline='',goal='',season='',runs={},sessions={},matches={},
             history=[],feedback=[],registry={},queue=[],auto=True,account=None,sync='never',checked=None,method=None)
     def save(self):
-        with tempfile.NamedTemporaryFile(mode='w',dir=self.path.parent,delete=False) as f:
-            json.dump(self.s,f,ensure_ascii=False,allow_nan=False);f.flush();os.fsync(f.fileno())
-        os.replace(f.name,self.path)
+        storage.save(self.path, self.s)
+
     def bind(self,api):
         uid=getattr(api,'profile_id',None)
         check(type(uid) is int and uid>0,"無法辨認 Garmin 帳戶")
@@ -62,7 +40,8 @@ class Plan:
         fields = ('races', 'availability', 'limits', 'baseline', 'goal')
         updates = {field: a[field] for field in fields if field in a}
         check(updates, "請提供要設定的項目")
-        check(a.get('version', self.s['version']) == self.s['version'], "設定已更新，請重新讀取")
+        check(a.get('version', 0) == self.s['version'] or
+              ('version' not in a and all(self.s[k] == v for k,v in updates.items())), "設定已更新，請重新讀取")
         races = updates.get('races', self.s['races'])
         check(isinstance(races, list) and len(races) <= 100, "最多可記錄 100 場賽事")
         check(sum(r.get('role') == 'primary' for r in races) <= 1, "同一時間只能有一場主要目標賽事")
@@ -89,7 +68,7 @@ class Plan:
                 days[v['date']].append(dict(v, skipped=k in self.s.get('skipped', {}), activities=present, missing_matched_ids=[i for i in ids if i not in present]))
         return dict({k:self.s[k] for k in ('version','races','limits','availability','baseline','goal','season','method','sync','checked','auto')},
                     planning_mode='race' if primary_race(self.s['races']) else 'weekly',
-                    week=days,feedback=self.s['feedback'][-8:],history=self.s['history'][-6:],pending=len(self.s['queue']))
+                    week=days,feedback=feedback_context(self.s,date.today())['recent'],history=self.s['history'][-6:],pending=len(self.s['queue']))
     def prepare_draft(self,a,sources=None):
         check(self.s['availability'].strip(), "請先提供這週或平常可以跑步的時段")
         check(a['version'] == self.s['version'], "課表已更新，請先讀取最新版本")
@@ -106,6 +85,7 @@ class Plan:
                 check(key in current,"取消需要原課程 ID")
                 v=dict(current[key],removed=True)
             else:
+                check('date' in r, 'Supply a date for a new or revised workout.')
                 check(iso(r['date'])>=date.today(),"過去課表受保護")
                 previous = current.get(key, {})
                 name = r.get('name', previous.get('name'))
@@ -180,104 +160,7 @@ class Plan:
         self.s.update(season=d['season'],version=self.s['version']+1,draft=None)
         self.s['history'].append(dict(at=now(),reason=d['reason'],version=self.s['version'],changes=d['changes'],local_only=d['local_only'],sources=d.get('sources',[])))
         self.save()
-        return dict(committed=True,version=self.s['version'],pending=len(self.s['queue']),local_only=d['local_only'])
-    def import_runs(self,api):
-        self.bind(api)
-        today=date.today()
-        days = 7 if self.s.get('year_history_synced') else 365
-        start = today - timedelta(days=days - 1)
-        if self.s['checked'] and self.s.get('query_window'):
-            start = min(start, iso(self.s['query_window']['end']) - timedelta(days=1))
-        if not self.s.get('hr_zones'):
-            self.s['garmin_zone_profile'] = garmin_profile_zones(api)
-        status = self._import_window(api, start, today, routine=True)
-        backlog = sorted((r.get('observed_at', ''), r['start'][:10]) for r in self.s['runs'].values()
-                         if r.get('missing_fields') and not r.get('absent_since') and r['start'][:10] < str(start))
-        if backlog:
-            repair_day = iso(backlog[0][1])
-            try:
-                self._import_window(api, repair_day, repair_day, routine=False)
-            except Exception:
-                if self.s.get('range_query', {}).get('status') != 'failed':
-                    raise
-        return status
-
-    def resync_range(self, api, start, end):
-        self.bind(api)
-        status = self._import_window(api, start, end, routine=False)
-        return dict(status=status, query=self.s['range_query'])
-
-    def _import_window(self, api, start, end, *, routine):
-        attempt=dict(start=str(start),end=str(end),at=now(),status='in_progress',skipped_records=0,
-                     incomplete_summaries=0)
-        if routine:
-            self.s.update(sync='in_progress', query_attempt=attempt)
-        else:
-            self.s['range_query'] = attempt
-        self.save()
-        try:
-            rows=api.get_activities_by_date(str(start),str(end),activitytype='running')
-            check(isinstance(rows,list),"活動清單不完整")
-            incoming={}
-            for r in rows:
-                try:
-                    key=str(r['activityId'])
-                    if not key.isascii() or not key.isdecimal():
-                        raise ValueError
-                    t=datetime.fromisoformat(r['startTimeLocal'])
-                except (ValueError,KeyError,TypeError):
-                    attempt['skipped_records']+=1
-                    continue
-                if not start <= t.date() <= end:
-                    continue
-                km=round(r['distance']/1000,3) if number(r.get('distance')) else None
-                duration=r.get('duration')
-                seconds=round(duration) if number(duration) else None
-                if km is None or seconds is None:
-                    attempt['incomplete_summaries']+=1
-                incoming[key]=dict(id=key,start=t.isoformat(),km=km,seconds=seconds,hr=r.get('averageHR'),
-                    max_hr=r.get('maxHR'),ascent=r.get('elevationGain'),observed_at=attempt['at'],
-                    pace_sec_km=round(seconds/km) if seconds is not None and km else None)
-        except Exception:
-            attempt['status']='failed'
-            if routine:
-                self.s['sync'] = 'failed'
-            self.save()
-            raise
-        for key, activity in incoming.items():
-            previous = self.s['runs'].get(key, {})
-            missing = [k for k in ('seconds', 'km') if activity[k] is None]
-            if missing:
-                activity['missing_fields'] = missing
-                for field in missing:
-                    if previous.get(field) is not None:
-                        activity[field] = previous[field]
-                        activity.setdefault('cached_fields', {})[field] = previous.get('cached_fields', {}).get(
-                            field, previous.get('observed_at'))
-                if activity['km'] and activity['seconds'] is not None:
-                    activity['pace_sec_km'] = round(activity['seconds'] / activity['km'])
-            if previous.get('garmin_activity_zones') and all(previous.get(k) == activity[k] for k in ('start','seconds','km')):
-                activity['garmin_activity_zones'] = previous['garmin_activity_zones']
-            if previous.get('fit', {}).get('status') == 'available' and all(
-                    previous.get(k)==activity[k] for k in ('start','seconds','km')):
-                activity['fit'] = previous['fit']
-        self.s['runs'].update(incoming)
-        complete=not (attempt['skipped_records'] or attempt['incomplete_summaries'])
-        attempt['status']='ok' if complete else 'partial'
-        if routine:
-            self.s['sync'] = attempt['status']
-        if not attempt['skipped_records']:
-            for key, previous in self.s['runs'].items():
-                if key not in incoming and attempt['start'] <= previous['start'][:10] <= attempt['end']:
-                    previous.setdefault('absent_since', attempt['at'])
-        if routine and not attempt['skipped_records']:
-            previous_window = local_window(self.s)
-            history_start = min(str(start), previous_window.get('start', str(start)))
-            self.s['history_window'] = dict(start=history_start, end=str(end))
-            self.s.update(year_history_synced=True,checked=now(),query_window=dict(start=str(start),end=str(end)))
-        self.save()
-        return attempt['status']
-
+        return dict(committed=True,changed_sessions=len(d['changes']),version=self.s['version'],pending=len(self.s['queue']),local_only=d['local_only'])
     def set_hr_zones(self, args):
         method = args['method']
         if method == 'custom_bpm':
@@ -296,14 +179,21 @@ class Plan:
             check(args == {'method': 'clear'}, 'Unknown heart rate zone settings.')
             settings = None
         if settings != self.s.get('hr_zones'):
+            self.s.setdefault('zone_history', []).append(dict(at=now(), previous=self.s.get('hr_zones'), settings=settings))
             self.s['hr_zones'] = settings
             self.s['version'] += 1
             self.save()
         return dict(hr_zones=settings)
 
-    def set_sensor_quality(self, sensor, status):
+    def set_sensor_quality(self, sensor, status, activity_id=None):
         check(sensor in ('hr', 'speed', 'altitude') and status in ('excluded', 'unverified', 'runner_confirmed'),
               '請指定感測器和品質狀態')
+        if activity_id is not None:
+            check(activity_id in self.s['runs'], 'Unknown run')
+            overrides = self.s.setdefault('activity_sensors', {}).setdefault(activity_id,{})
+            overrides[sensor] = status
+            self.save()
+            return dict(sensor_quality=overrides, activity_id=activity_id)
         self.s.setdefault('sensor_quality', {})[sensor] = status
         self.save()
         return dict(sensor_quality=self.s['sensor_quality'])
@@ -314,10 +204,16 @@ class Plan:
         self.save()
         return visible_run(self.s, self.s['runs'][activity_id])
 
-    def record_feedback(self, day, note):
+    def record_feedback(self, day, note, scope=None, until=None):
         iso(day)
         check(note.strip(), '回饋內容不能留白')
         record = dict(date=day, note=note[:3000], at=now())
+        if scope:
+            check(scope in ('temporary','ongoing','constraint'), 'Unknown feedback scope')
+            record['scope'] = scope
+        if until:
+            check(iso(until) >= iso(day), 'Feedback expiry must follow the report.')
+            record['until'] = until
         self.s['feedback'].append(record)
         self.s['version'] += 1
         self.save()
@@ -325,6 +221,8 @@ class Plan:
 
     def review(self, focus=None):
         today=date.today()
+        if focus in ('eight_weeks','twelve_weeks','year'):
+            return trends(self.s,today,{'eight_weeks':56,'twelve_weeks':84,'year':365}[focus])
         runs=[r for r in self.s['runs'].values() if not r.get('absent_since')]
         absent=[r['start'][:10] for r in self.s['runs'].values() if r.get('absent_since')]
         weeks=[]
@@ -335,7 +233,8 @@ class Plan:
             covered = covers(local_window(self.s), start, end)
             km=total_or_unknown(batch,'km') if covered else None
             seconds=total_or_unknown(batch,'seconds') if covered else None
-            weeks.append(dict(start=str(start),end=str(end),
+            cached = sorted({f for r in batch for f in r.get('cached_fields', {})})
+            weeks.append(dict(start=str(start),end=str(end), cached_fields=cached,
                 latest_query_covers_period=covers(query, start, end), local_history_covers_period=covered,
                 absent_count=sum(str(start)<=d<=str(end) for d in absent),
                 runs=len(batch),km=round(km,2) if km is not None else None,
@@ -346,7 +245,7 @@ class Plan:
             if focus=='recent_volume':
                 older, recent=weeks[-2:]
                 current=self.s['sync']=='ok' and (self.s['checked'] or '')[:10]==str(today)
-                comparable=current and all(w['local_history_covers_period'] and w['km'] is not None and not w['absent_count']
+                comparable=current and all(w['local_history_covers_period'] and w['km'] is not None and 'km' not in w['cached_fields'] and not w['absent_count']
                                            for w in (older,recent))
                 return dict(focus=focus, quality=data_quality(self.s,today), weeks=weeks,
                             recorded_km_change=round(recent['km']-older['km'],2) if comparable else None)
@@ -354,17 +253,23 @@ class Plan:
             if focus=='last_week':
                 return dict(focus=focus,quality=facts['quality'],previous_calendar_week=facts['previous_calendar_week'])
             return dict(focus=focus,quality=facts['quality'],yesterday=facts['yesterday'],
-                        yesterday_runs=facts['yesterday_runs'],feedback=self.s['feedback'][-8:])
+                        yesterday_runs=facts['yesterday_runs'],feedback=feedback_context(self.s,today)['recent'])
         used={i for ids in self.s['matches'].values() for i in ids}
         candidates=[dict(session_id=k,date=v['date'],name=v['name'],steps=v['steps'],possible_runs=[a['id'] for a in runs if a['start'][:10]==v['date'] and a['id'] not in used])
             for k,v in self.s['sessions'].items() if not v['removed'] and k not in self.s.get('skipped',{}) and not self.s['matches'].get(k) and str(today-timedelta(days=14))<=v['date']<=str(today)]
         return dict(**calendar_context(self.s,today), weeks=weeks,latest=[visible_run(self.s,r) for r in sorted(runs,key=lambda a:a['start'],reverse=True)[:20]],match_candidates=candidates,
-                    feedback=self.s['feedback'][-8:],sync=self.s['sync'],checked=self.s['checked'],last_analysis=self.s.get('analysis'),baseline=self.s['baseline'])
-    def match(self,k,ids,replace=False):
+                    feedback=feedback_context(self.s,today)['recent'],sync=self.s['sync'],checked=self.s['checked'],last_analysis=self.s.get('analysis'),baseline=self.s['baseline'])
+    def match(self,k,ids,replace=False,cross_date_confirmed=False):
         sess=self.s['sessions'].get(k)
         check(sess and not sess['removed'] and (ids or replace) and all(
             i in self.s['runs'] and not self.s['runs'][i].get('absent_since') for i in ids), "找不到目前可確認的課程或活動")
         previous = set(self.s['matches'].get(k, []))
+        different = [i for i in set(ids) - previous if self.s['runs'][i]['start'][:10] != sess['date']]
+        check(not different or cross_date_confirmed is True,
+              'Activity and plan dates differ. Ask the runner before matching across dates.')
+        if different:
+            self.s['history'].append(dict(at=now(), reason='runner_confirmed_cross_date',
+                                          session_id=k, activity_ids=sorted(different)))
         check(replace or all(i in self.s['runs'] and not self.s['runs'][i].get('absent_since') for i in previous),
               "既有配對在同步中缺少，請先與跑者核對")
         used={i for other,v in self.s['matches'].items() if other!=k for i in v}
@@ -380,55 +285,3 @@ class Plan:
             self.s['version'] += 1
             self.save()
         return dict(planned=sess,actual=[visible_run(self.s,self.s['runs'][i]) for i in matched])
-    def flush(self, api, limit=5, earliest_first=False):
-        check(self.s['auto'], "課表自動同步已關閉")
-        self.bind(api)
-        queue = self.s['queue']
-        sessions = self.s['sessions']
-        registry = self.s['registry']
-        today = date.today()
-        eligible = [k for k in queue if iso(sessions[k]['date']) >= today and not self.s['matches'].get(k)
-                    and (sessions[k]['removed'] or k not in self.s.get('skipped', {}))]
-        if eligible != queue:
-            queue[:] = eligible
-            self.save()
-        if earliest_first:
-            eligible.sort(key=lambda k: sessions[k]['date'])
-
-        published = []
-        blocked = []
-        result = dict(published=published, blocked=blocked, watch_receipt='unknown')
-        for group in publication_groups(eligible, sessions, registry):
-            remaining = limit - len(published)
-            if remaining <= 0:
-                break
-            if remaining < min(limit, len(group)):
-                continue
-            try:
-                if len(group) > 1:
-                    open_rotation(api, registry, sessions, group, self.save)
-                for key in group[:remaining]:
-                    item = sessions[key]
-                    dest = None if item['removed'] else item['date']
-                    receipt = send(api, registry, key, item['name'], item['steps'], dest, self.save, item['removed'])
-                    queue.remove(key)
-                    self.save()
-                    published.append(dict(receipt, session_id=key))
-            except CoachError as err:
-                # A conflict belongs to these sessions. Leave them queued, give
-                # other sessions a turn, and keep each partial write journal.
-                for key in group:
-                    if key in queue:
-                        blocked.append(dict(session_id=key, date=sessions[key]['date'], reason=str(err)))
-                        queue.remove(key)
-                        queue.append(key)
-                self.save()
-            except Exception:
-                uncertain = any(registry.get(key, {}).get('pending') for key in group)
-                result.update(status='pending_review', retry='reconcile' if uncertain else 'retry',
-                              reason='連線或寫入中斷，待確認 Garmin 結果')
-                break
-        if blocked:
-            result['status'] = 'pending_review'
-        result['pending'] = len(queue)
-        return result

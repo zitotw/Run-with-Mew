@@ -106,7 +106,10 @@ def parse_original(payload):
                 rows.append(dict(t=ts.timestamp(), hr=d.get('heart_rate'),
                                  speed=speed if number(speed) else d.get('speed')))
             elif msg.name=='lap':
-                laps.append({k:d[k] for k in ('total_timer_time','total_distance','avg_heart_rate') if number(d.get(k))})
+                lap = {k:d[k] for k in ('total_timer_time','total_distance','avg_heart_rate') if number(d.get(k))}
+                if isinstance(d.get('intensity'),str):
+                    lap['intensity'] = d['intensity']
+                laps.append(lap)
     if len(sessions)!=1 or sessions[0].get('sport')!='running':
         raise ValueError('expected one running session')
     session = sessions[0]
@@ -186,7 +189,12 @@ def visible_run(state, run):
     """Apply the latest athlete corrections to cached and newly imported summaries."""
     from copy import deepcopy
     out = deepcopy(run)
-    quality = state.get('sensor_quality', {})
+    quality = {**state.get('sensor_quality', {}), **state.get('activity_sensors', {}).get(run['id'], {})}
+    for name, status in state.get('sensor_quality', {}).items():
+        if status == 'excluded':
+            quality[name] = status
+    if quality.get('speed') == 'excluded':
+        out.pop('pace_sec_km', None)
     flat = state.get('terrain', {}).get(run['id']) == 'flat'
     out['terrain'] = 'reported_flat' if flat else 'unknown'
     out['sensor_quality'] = {k:quality.get(k, 'unverified') for k in ('altitude','hr','speed')}
@@ -231,4 +239,12 @@ def visible_run(state, run):
     out['measurement_basis'] = dict(duration_seconds=number(out.get('seconds')),
                                     distance_km=number(out.get('km')),
                                     fit_status=fit['status'], heart_rate=hr_input)
+    from insights import intervals
+    linked = next((key for key, ids in state.get('matches',{}).items() if ids == [run['id']]), None)
+    steps = state.get('sessions',{}).get(linked,{}).get('steps')
+    if len(fit.get('laps',[])) < 200:
+        analysis = intervals(fit.get('laps',[]), steps, speed=quality.get('speed')!='excluded',
+                             hr=quality.get('hr')!='excluded')
+        if analysis:
+            out['intervals'] = analysis
     return out
