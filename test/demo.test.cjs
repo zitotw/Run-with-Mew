@@ -184,7 +184,7 @@ test('packaging rejects display names and versions that become invalid file name
 
 test('agent install from a clean git clone, survives removal of clone, preserves existing config, supports removal',t=>{
   const tmp=temp(t),repo=path.join(tmp,'repo'),client=path.join(tmp,'fresh checkout'),home=path.join(tmp,'home');
-  fs.cpSync(root,repo,{recursive:true,filter:p=>!['.git','__pycache__'].includes(path.basename(p))});
+  fs.cpSync(root,repo,{recursive:true,filter:p=>!['.git','__pycache__','dist','.venv','.ruff_cache'].includes(path.basename(p))});
   execute('git',['init','-q',repo]);
   execute('git',['-C',repo,'add','.']);
   execute('git',['-C',repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',

@@ -53,7 +53,18 @@ test('all packaged desktop entries share one plan across separate installs and p
     const init = host('initialize', {protocolVersion:'2025-06-18'});
     assert.equal(init.serverInfo.version, version);
     assert.equal(init.instructions.includes('matching Cowork schedule'), host === claude);
-    assert.ok(host('tools/list', {}).tools.some(tool => tool.name === 'runner_week'));
+    const tools = host('tools/list', {}).tools;
+    for (const row of require('./scenarios.json')) {
+      const tool = tools.find(tool=>tool.name===row.tool);
+      assert.ok(tool,row.id);
+      for (const [field,value] of Object.entries(row.args)) {
+        const schema = tool.inputSchema.properties[field];
+        assert.ok(schema && (!schema.enum || schema.enum.includes(value)),row.id);
+      }
+    }
+    assert.match(init.instructions, /watch receipt as unknown/);
+    assert.match(init.instructions, /plan_preview/);
+    assert.match(init.instructions, /plan_generate/);
   }
   const use = (host, name, args = {}) => host('tools/call', {name, arguments:args});
   const future = days => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);

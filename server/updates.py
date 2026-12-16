@@ -138,7 +138,7 @@ def confirm_notice(plan, args):
 def verify_bundle(package, release):
     names = package.namelist()
     prefix = 'plugins/coach-mew/' if release.get('asset', '').endswith('.zip') else ''
-    check(len(names) == len(set(names)) and len(names) <= 256 and prefix + 'manifest.json' in names,
+    check(len(names) == len({name.casefold() for name in names}) and len(names) <= 256 and prefix + 'manifest.json' in names,
           '更新包目錄無效。')
     total = 0
     for entry in package.infolist():

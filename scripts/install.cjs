@@ -26,7 +26,10 @@ async function main() {
   if(action==='check'){
     const entry=JSON.parse(readConfig()||'{}').mcpServers?.[key];
     if(!owned(entry)) throw Error('尚未註冊本機安裝版本');
-    probe(entry.command,entry.args[0]); console.log('Claude Desktop 設定與個人課表 MCP 自我檢查通過。');return;
+    const installed = probe(entry.command,entry.args[0],'claude',true);
+    if (process.argv[3] === '--json') console.log(JSON.stringify(installed));
+    else console.log('Claude Desktop 設定與個人課表 MCP 自我檢查通過。');
+    return;
   }
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   const lock=cfg+'.marathon-install.lock';

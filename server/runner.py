@@ -1,4 +1,4 @@
-"""Commands shared by Claude and the optional local daily job."""
+"""Commands shared by the desktop clients and the local daily job."""
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import garmin as g
 import daily
+from worker import worker_owner_removed
 import references
 import updates
 import storage
@@ -234,7 +235,7 @@ def test_workout(plan, args):
 
 
 def morning_report(plan, args, *, for_chat=False):
-    if not for_chat and daily.worker_owner_removed(plan.path.parent):
+    if not for_chat and worker_owner_removed(plan.path.parent):
         return daily.disable_schedule(plan, retiring_worker=True)
     return daily.morning(plan, datetime.now().astimezone(), connect, for_chat=for_chat,
                          resume_after=args.get('resume_after'))

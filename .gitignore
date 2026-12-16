@@ -2,3 +2,13 @@ __pycache__/
 *.py[cod]
 .DS_Store
 dist/
+.venv/
+.ruff_cache/
+.env
+.env.*
+.private/
+data/
+*.pem
+runner.json
+runner.backup-*.json
+garmin_tokens.json

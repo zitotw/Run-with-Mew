@@ -44,8 +44,8 @@ class MorningTest(CalendarCase):
 
     def test_failed_first_of_month_lookup_still_counts_as_the_one_attempt(self):
         with patch.object(daily.updates, 'latest', return_value={'status':'unavailable'}) as lookup:
-            for day in (date(2027, 1, 31), date(2027, 2, 1), date(2027, 2, 1), date(2027, 2, 2)):
-                self.assertIsNone(daily.updates.monthly_notice(runner.Plan(self.path), day))
+            for check_date in (date(2027, 1, 31), date(2027, 2, 1), date(2027, 2, 1), date(2027, 2, 2)):
+                self.assertIsNone(daily.updates.monthly_notice(runner.Plan(self.path), check_date))
             lookup.assert_called_once()
             daily.updates.monthly_notice(runner.Plan(self.path), date(2027, 3, 1))
             self.assertEqual(lookup.call_count, 2)

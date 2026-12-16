@@ -16,7 +16,7 @@ import re
 from calendar_review import calendar_context, data_quality
 from insights import feedback_context
 from run_analysis import fetch_fit, number, read_activity_zones
-from worker import LABEL, install_worker, remove_script_owner, worker_owner_removed
+from worker import LABEL, install_worker, remove_script_owner
 
 
 def replace_file(path, contents):

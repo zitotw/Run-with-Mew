@@ -52,7 +52,10 @@ function doctor(host) {
     row.packaged_mcp = 'ok';
     row.registration = 'not_verified';
     try {
-      if (name==='claude') run(process.execPath,[join(source,'scripts/install.cjs'),'check']);
+      if (name==='claude') {
+        const installed = run(process.execPath,[join(source,'scripts/install.cjs'),'check','--json']);
+        row.installed_version=JSON.parse(installed).version;
+      }
       if (name==='antigravity') { owned(ag); probe(ag,name); row.installed_version=meta(join(ag,'manifest.json')).version; }
       if (name==='codex') {
         const found = JSON.parse(cli('list','--marketplace','run-with-mew','--json')).installed.find(x=>x.pluginId===plugin&&x.enabled);
@@ -91,7 +94,7 @@ function stagedInstall(host) {
   const prev=join(parent,'.coach-previous-'+randomUUID());
   let switched=false, added=false, detached=false;
   try {
-    const names = ['manifest.json','README.md','AGENTS.md','LICENSE','THIRD_PARTY_NOTICES.md',
+    const names = ['manifest.json','README.md','LICENSE','THIRD_PARTY_NOTICES.md',
       'scripts','server','.codex-plugin','.mcp.json','.antigravity-plugin','mcp_config.json'];
     for (const name of names) fs.cpSync(join(source,name),join(folder(stage),name),
       {recursive:true,filter:file=>path.basename(file)!=='__pycache__'});

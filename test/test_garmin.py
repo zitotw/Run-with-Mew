@@ -84,7 +84,7 @@ class TestGarmin(unittest.TestCase):
         for mfa in (False, True):
             with self.subTest(mfa=mfa):
                 visited = []
-                def answer(adapter, request, **kwargs):
+                def answer(adapter, request, *, visited=visited, mfa=mfa, **kwargs):
                     path = urlsplit(request.url).path
                     visited.append(path)
                     if path.endswith('/api/login') and mfa:

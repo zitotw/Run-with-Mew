@@ -1,25 +1,114 @@
 name: Coach Mew macOS tests
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '17 4 1 * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag matching manifest.json, for example v0.9.21
+        type: string
+        required: true
+      publish:
+        description: Publish the tested ZIP from main
+        type: boolean
+        required: true
+        default: false
+
 permissions:
   contents: read
+
 jobs:
-  test:
+  build:
     runs-on: macos-latest
     timeout-minutes: 15
-    strategy:
-      matrix:
-        python: ['3.12', '3.13', '3.14']
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+      filename: ${{ steps.package.outputs.filename }}
+      tag: ${{ steps.package.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Install development tools
+        run: |
+          python -m pip install --only-binary=:all: -r scripts/dev-requirements.txt
+      - name: Validate workflow, instructions and release contents
+        id: package
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: python scripts/check.py --build-only
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-${{ github.sha }}
+          path: dist/${{ steps.package.outputs.filename }}
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  test:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: '3.12', node: '18' }
+          - { python: '3.13', node: '22' }
+          - { python: '3.14', node: '24' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
-      - run: |
+          node-version: ${{ matrix.node }}
+      - name: Install test tools and pinned Garmin dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r scripts/dev-requirements.txt
           python -m pip install --only-binary=:all: --require-hashes -r server/garmin.lock
-      - run: python scripts/package.py
-      - run: python -m unittest discover -s test
-      - run: node --test test/*.test.cjs
-      - run: unzip -t dist/coach-mew-desktop-*.zip
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: candidate-${{ github.sha }}
+          path: dist
+      - name: Test the exact ZIP from build
+        env:
+          CANDIDATE_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: python scripts/check.py --test-candidate
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true && github.ref == 'refs/heads/main'
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: coach-mew-publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: candidate-${{ github.sha }}
+          path: dist
+      - name: Verify, stage, publish and download the same ZIP
+        env:
+          PUBLISH_APPROVED: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          FILENAME: ${{ needs.build.outputs.filename }}
+          DIGEST: ${{ needs.build.outputs.sha256 }}
+        run: bash scripts/release.sh

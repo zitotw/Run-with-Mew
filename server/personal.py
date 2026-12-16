@@ -8,7 +8,7 @@ from insights import feedback_context, trends
 from uuid import uuid4
 from run_analysis import number, visible_run
 from calendar_review import covers, local_window, calendar_context, data_quality, total_or_unknown
-from publish import CoachError, build, check, iso
+from publish import build, check, iso
 
 def now():
     return datetime.now().astimezone().isoformat(timespec='seconds')

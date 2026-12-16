@@ -1,6 +1,5 @@
 """Scripted host choices exercise both routes, with only the remote services stubbed."""
 from io import BytesIO
-from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 

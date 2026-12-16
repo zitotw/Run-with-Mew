@@ -4,7 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 const {spawnSync} = require('node:child_process');
 
-function probeServer(command, entry, host='claude') {
+function probeServer(command, entry, host='claude', details=false) {
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'coach-mew-probe-'));
   try {
     const requests=[
@@ -24,7 +24,8 @@ function probeServer(command, entry, host='claude') {
       throw Error('Coach Mew MCP self-test failed.');
     if (!week || week.isError || JSON.parse(week.content[0].text).version!==0)
       throw Error('Personal runner check failed. Verify Python 3.12–3.14.');
-    return JSON.parse(week.content[0].text).setup.python;
+    const python = JSON.parse(week.content[0].text).setup.python;
+    return details ? {python, version:init.serverInfo.version} : python;
   } finally {fs.rmSync(home,{recursive:true,force:true});}
 }
 module.exports = {probeServer};

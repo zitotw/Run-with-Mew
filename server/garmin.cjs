@@ -11,11 +11,9 @@ const interpreters = new Map();
 async function findPython(personal, update) {
   const prefixes = ['/opt/homebrew/bin', '/usr/local/bin', '/Library/Frameworks/Python.framework/Versions/Current/bin'];
   const names = ['python3', 'python3.14', 'python3.13', 'python3.12'];
-  const candidates = prefixes.flatMap(dir => names.map(name => path.join(dir, name)));
-  // Include a supported Python installed by setup-python, pyenv or another explicit PATH.
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-    if (path.isAbsolute(dir)) candidates.push(...names.map(name=>path.join(dir,name)));
-  }
+  // Honour the active environment, including setup-python, before Mac fallbacks.
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(dir => path.isAbsolute(dir));
+  const candidates = [...new Set([...dirs, ...prefixes])].flatMap(dir => names.map(name => path.join(dir, name)));
   if (personal) candidates.push(path.join(os.homedir(), 'Library/Application Support/MarathonCoach/garmin/python-0.2/bin/python'));
   if (update) candidates.push('/usr/bin/python3');
   const minimum = update ? 9 : 12;

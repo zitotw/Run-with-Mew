@@ -333,7 +333,7 @@ with patch('daily.subprocess.run') as launch, patch('runner.connect') as connect
         self.assertFalse(runner.Plan(self.plan.path).s['daily']['enabled'])
 
     def test_update_rejects_names_with_path_or_control_characters(self):
-        for name in ('../escape', '/absolute', 'server/../escape', 'C:/escape', 'server/name:part',
+        for name in ('MANIFEST.json', 'server/MAIN.cjs', '../escape', '/absolute', 'server/../escape', 'C:/escape', 'server/name:part',
                      'server/name\\part', 'server/name\npart'):
             with self.subTest(name=name):
                 archive = io.BytesIO(self.data)
