@@ -25,14 +25,26 @@ versions=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 -
 python3 - "$TAG" "$versions" <<'PY'
 import re
 import sys
-def version(tag):
+
+def version(tag, *, historical=False):
+    # Early releases used two components (v0.9). New tags still require all three.
+    if historical and tag.count('.') == 1:
+        tag += '.0'
     if not re.fullmatch(r'v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', tag):
         sys.exit('Cannot compare release tags')
-    return tuple(map(int,tag[1:].split('.')))
-if any(version(sys.argv[1]) <= version(tag) for tag in sys.argv[2].splitlines()):
+    return tuple(map(int, tag[1:].split('.')))
+
+
+candidate = version(sys.argv[1])
+if any(candidate <= version(tag, historical=True) for tag in sys.argv[2].splitlines()):
     sys.exit('Expected a newer version')
 PY
-gh release create "$TAG" "dist/$FILENAME" --draft --target "$GITHUB_SHA" --title "Coach Mew $TAG" --generate-notes
+notes=(--generate-notes)
+if [[ -s "docs/releases/$TAG.md" ]]; then
+    body=$(cat "docs/releases/$TAG.md")
+    notes=(--notes "$body"$'\n\n'"SHA-256 · \`$DIGEST\`")
+fi
+gh release create "$TAG" "dist/$FILENAME" --draft --target "$GITHUB_SHA" --title "Coach Mew $TAG" "${notes[@]}"
 test "$(gh release view "$TAG" --json assets --jq '.assets | map(.name) | join(",")')" = "$FILENAME"
 gh release download "$TAG" --pattern "$FILENAME" --dir staged
 verify staged

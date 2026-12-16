@@ -18,7 +18,12 @@ case "$1 $2" in
     if [[ "$SCENARIO" == duplicate ]]; then echo "refs/tags/$TAG"; fi ;;
   'api repos/test/mew/commits/v0.9.21') echo "$GITHUB_SHA" ;;
   'release list')
-    if [[ "$SCENARIO" == downgrade ]]; then echo v0.10.0; else echo v0.9.20; fi ;;
+    case "$SCENARIO" in
+      downgrade) echo v0.10.0 ;;
+      future_short) echo v0.10 ;;
+      invalid) echo v0.9.bad ;;
+      *) echo v0.9.20; echo v0.9.19; echo v0.9 ;;
+    esac ;;
   'release create') [[ "$*" == *"--draft --target $GITHUB_SHA"* ]] ;;
   'release view')
     if [[ "$5" == assets ]]; then echo "$FILENAME"; else echo "$GITHUB_SHA"; fi ;;
@@ -37,6 +42,10 @@ class ReleaseTest(unittest.TestCase):
     def simulate(self, scenario):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp)
+            if scenario == 'notes':
+                notes = folder / 'docs/releases/v0.9.21.md'
+                notes.parent.mkdir(parents=True)
+                notes.write_text('喵喵教練\nCoach Mew\n')
             cli = folder / 'gh'
             cli.write_text(FAKE_GH)
             cli.chmod(0o700)
@@ -58,8 +67,25 @@ class ReleaseTest(unittest.TestCase):
         result, calls = self.simulate('pass')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls.count('release edit'), 1)
+        self.assertIn('--generate-notes', calls)
         self.assertLess(calls.index('--dir staged'), calls.index('release edit'))
         self.assertLess(calls.index('release edit'), calls.index('--dir published'))
+
+    def test_release_notes_are_paired_with_the_tested_digest(self):
+        result, calls = self.simulate('notes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--notes 喵喵教練\nCoach Mew', calls)
+        digest = sha256(b'candidate').hexdigest()
+        self.assertIn(f'SHA-256 · `{digest}`', calls)
+
+    def test_reject_future_short_or_malformed_historical_tags(self):
+        for scenario in ('future_short', 'invalid'):
+            with self.subTest(scenario=scenario):
+                result, calls = self.simulate(scenario)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('release create', calls)
+                self.assertIn('Expected a newer version' if scenario == 'future_short'
+                              else 'Cannot compare release tags', result.stderr)
 
     def test_no_publication_after_failed_preconditions(self):
         for scenario in ('dry', 'branch', 'push', 'local', 'duplicate', 'downgrade', 'staged', 'moved'):
