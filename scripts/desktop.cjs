@@ -72,8 +72,10 @@ function doctor(host) {
       const saved=meta(state);
       if (!saved.sessions || !saved.runs || !Number.isInteger(saved.version)) throw Error();
       report.runner='readable';
-      report.daily=saved.daily?.enabled ? (exists(join(home,'Library/LaunchAgents/org.marathoncoach.daily.plist')) ?
-        'configured' : 'job_missing') : 'off_or_unconfigured';
+      const scheduled=saved.daily?.enabled || saved.daily?.background_sync;
+      report.daily=!scheduled ? 'off_or_unconfigured' :
+        !exists(join(home,'Library/LaunchAgents/org.marathoncoach.daily.plist')) ? 'job_missing' :
+        saved.daily.enabled ? 'configured' : 'sync_only';
     } catch {report.runner='needs_recovery';}
   }
   return report;
@@ -128,22 +130,22 @@ function stagedInstall(host) {
   }
   if (exists(prev)) fs.rmSync(prev,{recursive:true});
 }
-function main() {
+async function main() {
   const [verb, target] = process.argv.slice(2);
   const action=['uninstall','doctor','install'].includes(verb)?verb:'install';
   const host=action==='install' && verb!=='install'?verb:target;
   if (process.platform!=='darwin'||Number(process.versions.node.split('.')[0])<18)
     throw Error('Requires macOS and Node.js 18 or later.');
-  if (verb==='watch-test' || verb==='cancel-watch-test') {
-    const {garminTool}=require(join(source,'server/garmin.cjs'));
-    return garminTool('watch_trial',{cancel:verb==='cancel-watch-test'},true).then(result=>{
-      console.log(JSON.stringify(result,null,2));
-      if (!['verified_connect','already_scheduled','no_schedule'].includes(result.status)) process.exitCode=1;
-    });
-  }
   if (!(action==='doctor' && !host) && !Object.hasOwn(app,host))
     throw Error('node install.cjs [install|uninstall|doctor] codex|claude|antigravity');
   if (action==='doctor') return console.log(JSON.stringify(doctor(host),null,2));
+  const {supervise} = require(join(source,'server/runtime.cjs'));
+  if(action==='install' && process.env.MEW_INSTALL_CHILD!=='1'){
+    const chosen=[...new Set(process.argv.slice(verb==='install'?3:2))];
+    if(!chosen.every(name=>Object.hasOwn(app,name))) throw Error('Unknown platform.');
+    for(const name of chosen) await supervise('desktop',process.execPath,__filename,name,name);
+    return;
+  }
   if (host==='claude') {
     run(process.execPath,[join(source,'scripts/install.cjs'),action],{stdio:'inherit'});
     return;
@@ -159,6 +161,7 @@ function main() {
     cli('marketplace','remove','run-with-mew');
     if (exists(market) && registered===fs.realpathSync(market)) fs.rmSync(market,{recursive:true});
   }
+  if(action==='uninstall') await supervise('removed',host);
   console.log(action+' completed. Restart '+app[host]+'. Runner data preserved.');
 }
 Promise.resolve().then(main).catch(error=>{

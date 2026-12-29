@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "races": [
+    {
+      "name": "Demo",
+      "date": "2099-04-04",
+      "km": 10,
+      "role": "primary"
+    }
+  ],
+  "availability": "Tuesday",
+  "limits": "",
+  "baseline": "",
+  "goal": "Sample 10k",
+  "season": "Base",
+  "runs": {
+    "141": {
+      "id": "141",
+      "start": "2026-12-31T07:00:00",
+      "seconds": 1200,
+      "km": 3
+    }
+  },
+  "sessions": {
+    "done": {
+      "id": "done",
+      "name": "Easy",
+      "date": "2026-12-31",
+      "removed": false,
+      "steps": [
+        {
+          "kind": "run",
+          "unit": "seconds",
+          "value": 1200
+        }
+      ]
+    },
+    "next": {
+      "id": "next",
+      "name": "Easy",
+      "date": "2099-01-01",
+      "removed": false,
+      "steps": [
+        {
+          "kind": "run",
+          "unit": "seconds",
+          "value": 1200
+        }
+      ]
+    }
+  },
+  "matches": {
+    "done": [
+      "141"
+    ]
+  },
+  "history": [
+    {
+      "changes": {
+        "done": {
+          "id": "done",
+          "name": "Easy",
+          "date": "2026-12-31",
+          "removed": false,
+          "steps": [
+            {
+              "kind": "run",
+              "unit": "seconds",
+              "value": 1200
+            }
+          ]
+        },
+        "next": {
+          "id": "next",
+          "name": "Easy",
+          "date": "2099-01-01",
+          "removed": false,
+          "steps": [
+            {
+              "kind": "run",
+              "unit": "seconds",
+              "value": 1200
+            }
+          ]
+        }
+      },
+      "reason": "Sample"
+    }
+  ],
+  "feedback": [
+    {
+      "date": "2026-12-31",
+      "note": "OK"
+    }
+  ],
+  "registry": {
+    "next": {
+      "workout_id": 55,
+      "pending": {
+        "op": "schedule"
+      }
+    }
+  },
+  "queue": [
+    "next"
+  ],
+  "auto": true,
+  "account": null,
+  "sync": "never",
+  "checked": "2026-12-31T04:00:00+08:00",
+  "method": null,
+  "year_history_synced": true,
+  "query_window": {
+    "start": "2026-01-01",
+    "end": "2026-12-31"
+  },
+  "daily": {
+    "enabled": false,
+    "language": "zh-Hant",
+    "hour": 5,
+    "minute": 0
+  },
+  "draft": {
+    "key": "hold",
+    "changes": {},
+    "reason": "review"
+  }
+}

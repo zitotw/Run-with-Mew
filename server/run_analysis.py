@@ -185,14 +185,37 @@ def zone_times(settings, histogram, hr):
                 seconds=seconds, valid_seconds=hr['valid_seconds'], missing_seconds=hr['missing_seconds'])
 
 
-def visible_run(state, run):
-    """Apply the latest athlete corrections to cached and newly imported summaries."""
-    from copy import deepcopy
-    out = deepcopy(run)
+def sensor_flags(state, run):
     quality = {**state.get('sensor_quality', {}), **state.get('activity_sensors', {}).get(run['id'], {})}
     for name, status in state.get('sensor_quality', {}).items():
         if status == 'excluded':
             quality[name] = status
+    return quality
+
+
+def measurement_basis(out, quality):
+    fit = out.get('fit', {})
+    hr = fit.get('points', {}).get('metrics', {}).get('hr', {})
+    if quality.get('hr')=='excluded':
+        hr_input='excluded'
+    elif hr.get('valid_seconds',0)>0:
+        hr_input='partial_points' if hr.get('missing_seconds',0)>0 else 'point_series'
+    elif number(out.get('hr'),30,240):
+        hr_input='average_only'
+    elif any(number(lap.get('avg_heart_rate'),30,240) for lap in fit.get('laps', [])):
+        hr_input='lap_averages_only'
+    else:
+        hr_input='missing'
+    return dict(duration_seconds=number(out.get('seconds')),
+                distance_km=number(out.get('km')),
+                fit_status=fit.get('status','not_checked'), heart_rate=hr_input)
+
+
+def filtered_run(state, run):
+    """Apply runner corrections without touching the stored measurements."""
+    out = run.copy()
+    out.pop('weather_cell', None)
+    quality = sensor_flags(state, run)
     if quality.get('speed') == 'excluded':
         out.pop('pace_sec_km', None)
     flat = state.get('terrain', {}).get(run['id']) == 'flat'
@@ -200,16 +223,27 @@ def visible_run(state, run):
     out['sensor_quality'] = {k:quality.get(k, 'unverified') for k in ('altitude','hr','speed')}
     if flat or quality.get('altitude')=='excluded':
         out.pop('ascent', None)
+    if quality.get('hr')=='excluded':
+        out.pop('hr',None)
+        out.pop('max_hr',None)
+    out['measurement_basis'] = measurement_basis(out, quality)
+    return out
+
+
+def visible_run(state, run, *, analyse_intervals=True):
+    """Filter and analyse the selected activity, keeping the HR histogram local."""
+    from copy import deepcopy
+    out = deepcopy(filtered_run(state, run))
+    quality = out['sensor_quality']
     fit = out.setdefault('fit', {'status':'not_checked'})
     metrics = fit.get('points', {}).get('metrics', {})
     for sensor in ('hr','speed'):
         if quality.get(sensor)=='excluded':
             metrics.pop(sensor,None)
     if quality.get('hr')=='excluded':
-        out.pop('hr',None)
-        out.pop('max_hr',None)
         for lap in fit.get('laps',[]):
             lap.pop('avg_heart_rate',None)
+            lap.pop('max_heart_rate',None)
     hr = metrics.get('hr', {})
     histogram = hr.pop('bpm_seconds', None)
     settings = state.get('hr_zones')
@@ -226,19 +260,8 @@ def visible_run(state, run):
             out['hr_zones']['source'] = 'fit_current_settings'
         else:
             out['hr_zones'] = dict(status='point_data_required')
-    if quality.get('hr')=='excluded':
-        hr_input='excluded'
-    elif hr.get('valid_seconds',0)>0:
-        hr_input='partial_points' if hr.get('missing_seconds',0)>0 else 'point_series'
-    elif number(out.get('hr'),30,240):
-        hr_input='average_only'
-    elif any(number(lap.get('avg_heart_rate'),30,240) for lap in fit.get('laps', [])):
-        hr_input='lap_averages_only'
-    else:
-        hr_input='missing'
-    out['measurement_basis'] = dict(duration_seconds=number(out.get('seconds')),
-                                    distance_km=number(out.get('km')),
-                                    fit_status=fit['status'], heart_rate=hr_input)
+    if not analyse_intervals:
+        return out
     from insights import intervals
     linked = next((key for key, ids in state.get('matches',{}).items() if ids == [run['id']]), None)
     steps = state.get('sessions',{}).get(linked,{}).get('steps')
@@ -248,3 +271,19 @@ def visible_run(state, run):
         if analysis:
             out['intervals'] = analysis
     return out
+
+
+def brief_run(state, run):
+    """An allowlist for review and local search. Keep laps and point metrics in run_details."""
+    row = filtered_run(state, run)
+    fields = ('id', 'start', 'km', 'seconds', 'pace_sec_km', 'hr', 'ascent', 'setting',
+              'missing_fields', 'measurement_basis')
+    summary = {k: row[k] for k in fields if row.get(k) is not None}
+    for field in row.get('cached_fields', {}):
+        summary.pop(field, None)
+        if field in ('seconds', 'km'):
+            summary.pop('pace_sec_km', None)
+            summary['measurement_basis']['duration_seconds' if field == 'seconds' else 'distance_km'] = False
+    if number(row.get('fit', {}).get('rpe'), 0, 10):
+        summary['rpe'] = row['fit']['rpe']
+    return summary

@@ -16,7 +16,7 @@ class CoachingWorkflowTest(RunnerCase):
         with patch('references.choose', return_value=source):
             self.call('choose_training_file')
         section = self.call('read_training_section', location=1)
-        draft = self.call('method_preview', mode='primary', source=section['source'],
+        draft = self.call('method_preview', save_draft=True, mode='primary', source=section['source'],
                           locations='第 1 章', cited_locations=[1], rules=section['text'])
         self.assertEqual(draft['draft']['provenance'],dict(reading_status='source_excerpt',unit='chapter',locations=[1],character_ranges={'1':[[0,section['end'],section['length']]]}))
         self.assertIsNone(self.call('runner_week')['method'])
@@ -59,10 +59,11 @@ class CoachingWorkflowTest(RunnerCase):
                     session('長跑', day(5), minutes=50)], season=season)
         week = self.call('runner_week', start=day(0))
         self.assertEqual(len(week['week']), 7)
-        self.assertEqual([r['name'] for r in week['races'] if r['role']=='primary'], ['Goal'])
+        self.assertEqual([r['name'] for r in week['race_catalog'] if r['role']=='primary'], ['Goal'])
         self.assertEqual(sum(not items for items in week['week'].values()), 4)
         self.api.activities = [dict(activityId=9, startTimeLocal=day(0)+' 07:00:00', distance=3000, duration=18*60)]
-        review = self.call('sync_runs')
+        self.assertEqual(self.call('sync_runs')['query']['awaiting_match'], 1)
+        review = self.call('training_review')
         key = week['week'][day(0)][0]['id']
         self.assertEqual(review['match_candidates'][0]['possible_runs'], ['9'])
         matched = self.call('match_runs', session_id=key, activity_ids=['9'])
@@ -78,7 +79,7 @@ class CoachingWorkflowTest(RunnerCase):
                      applies_when='Weekday sessions cut short by work',coaching_adjustment='Keep the weekend open')
         with self.assertRaises(runner.CoachError):
             self.call('method_preview',**options,cited_locations=[2])
-        method=self.call('method_preview',**options,cited_locations=[1])
+        method=self.call('method_preview',**options,cited_locations=[1],save_draft=True)
         self.call('method_accept',key=method['key'])
         self.adopt([session('Easy',day(1),20)],local_only=True,use_adopted_method=True)
         source=self.plan.s['history'][-1]['sources'][0]

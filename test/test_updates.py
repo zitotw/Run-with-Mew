@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = 'fixture-owner/marathon-coach'
 VERSION = json.loads((ROOT / 'manifest.json').read_bytes())['version']
 NEW = '.'.join([*VERSION.split('.')[:2], str(int(VERSION.split('.')[2]) + 1)])
-ASSET = f'marathon-coach-v{NEW}.mcpb'
+ASSET = f'coach-mew-desktop-v{NEW}.zip'
 
 
 class UpdateTest(unittest.TestCase):
@@ -49,7 +49,7 @@ class UpdateTest(unittest.TestCase):
             for item in self.checkout.rglob('*'):
                 if item.is_file():
                     body = json.dumps(dict(manifest, version=NEW)).encode() if item == mf else item.read_bytes()
-                    package.writestr(item.relative_to(self.checkout).as_posix(), body)
+                    package.writestr('plugins/coach-mew/' + item.relative_to(self.checkout).as_posix(), body)
         self.data = data.getvalue()
         self.url = f'https://github.com/{REPO}/releases/download/v{NEW}/{ASSET}'
         self.release = dict(tag_name='v' + NEW, draft=False, prerelease=False, body='改善週報。',
@@ -75,15 +75,7 @@ class UpdateTest(unittest.TestCase):
         return Path(config['mcpServers'][updates.BUNDLE_ID]['args'][0])
 
     def test_zip_only_release_updates_script_installs_and_guides_legacy_extensions(self):
-        data = io.BytesIO()
-        with ZipFile(io.BytesIO(self.data)) as old, ZipFile(data, 'w', ZIP_DEFLATED) as new:
-            for name in old.namelist():
-                new.writestr('plugins/coach-mew/' + name, old.read(name))
-        self.data = data.getvalue()
-        asset = f'coach-mew-desktop-v{NEW}.zip'
-        self.url = self.url.replace(ASSET, asset)
-        self.release['assets'] = [dict(name=asset, state='uploaded', size=len(self.data),
-            browser_download_url=self.url, digest='sha256:' + hashlib.sha256(self.data).hexdigest())]
+        asset = ASSET
         with patch.object(updates, 'download', self.download):
             self.assertEqual(updates.latest(self.checkout / 'server')['asset'], asset)
             with patch.object(updates.subprocess, 'run') as launch:
@@ -99,7 +91,7 @@ class UpdateTest(unittest.TestCase):
     def test_desktop_hosts_select_the_zip_for_their_own_installer(self):
         asset = f'coach-mew-desktop-v{NEW}.zip'
         url = self.url.replace(ASSET, asset)
-        self.release['assets'].append(dict(self.release['assets'][0], name=asset, browser_download_url=url))
+        self.release['assets'].append(dict(self.release['assets'][0], name=f'marathon-coach-v{NEW}.mcpb'))
         for host in ('codex', 'antigravity'):
             with self.subTest(host=host), patch.dict(os.environ, MARATHON_COACH_HOST=host), \
                     patch.object(updates, 'download', self.download), patch.object(updates.subprocess, 'run') as open_app:
@@ -154,7 +146,11 @@ with patch.object(runner, 'datetime') as time, patch.object(runner.updates, 'dow
     time.now.return_value.astimezone.return_value = clock
     print(json.dumps(runner.main(sys.argv[3], {})))
 """
-        result = subprocess.run([sys.executable, '-I', '-c', script, str(entry), when, op],
+        # Simulate the same caller identity that the Claude MCP launcher supplies.
+        env = os.environ.copy()
+        if op == "morning_briefing":
+            env["MARATHON_COACH_HOST"] = "claude"
+        result = subprocess.run([sys.executable, '-I', '-c', script, str(entry), when, op], env=env,
                                 input=json.dumps(self.release).encode(), capture_output=True, check=True)
         return json.loads(result.stdout)
 
@@ -188,6 +184,8 @@ def download(url, limit):
         old = self.install()
         self.seed_legacy_worker(True)
         job = self.plist.read_bytes()
+        # The installer registers a pending restart. A real MCP launch confirms the version.
+        self.assertEqual(self.handshake(old), VERSION)
         first = self.morning(old, '2026-12-01T06:15:00+08:00', 'morning_briefing')
         self.assertEqual(first['message']['release']['summary'],'改善週報。')
         # Simulate another scheduler polling before the configured time.
@@ -225,8 +223,9 @@ def download(url, limit):
         self.assertEqual(len(list(self.plist.parent.glob('*.plist'))), 1)
         kept = runner.Plan(self.plan.path).s
         self.assertEqual(kept['briefings']['2026-12-28'], monday['message'])
-        for key in ('availability', 'method', 'auto', 'sessions', 'daily'):
+        for key in ('availability', 'method', 'auto', 'sessions'):
             self.assertEqual(kept[key], self.plan.s[key])
+        self.assertEqual(kept['daily'],dict(self.plan.s['daily'],background_sync=True))
 
     def test_notice_once_and_chat_before_worker_keeps_archived_message(self):
         entry = self.checkout / 'server/main.cjs'
@@ -239,22 +238,17 @@ def download(url, limit):
         self.assertNotIn('release',next_day['message'])
         self.assertEqual(runner.Plan(self.plan.path).s['briefings']['2026-12-01'], notice)
 
-    def test_extension_waits_for_claude_and_keeps_disabled_schedule(self):
+    def test_only_mcpb_for_new_release_is_rejected(self):
+        legacy = f'marathon-coach-v{NEW}.mcpb'
+        self.release['assets'][0].update(name=legacy, browser_download_url=self.url.replace(ASSET, legacy))
         self.seed_legacy_worker(False)
         config = self.config.read_bytes()
         before = self.plan.path.read_bytes()
         with patch.object(updates, 'download', self.download), patch.object(updates.subprocess, 'run') as opener:
-            opener.return_value.returncode = 0
-            result = updates.apply(NEW, self.checkout / 'server')
-            self.assertEqual(result['status'], 'awaiting_confirmation')
-            asset = Path(result['file'])
-            self.assertEqual(opener.call_args.args[0], ['/usr/bin/open', '-a', 'Claude', str(asset)])
-            opener.return_value.returncode = 1
-            self.assertEqual(updates.apply(NEW, self.checkout / 'server')['status'], 'manual_install_required')
-        with ZipFile(asset) as package:
-            package.extractall(self.checkout)  # Simulate the owner's confirmation in Claude.
+            self.assertEqual(updates.apply(NEW, self.checkout / 'server')['status'], 'unavailable')
+            self.assertFalse((self.support / 'updates' / legacy).exists())
+            opener.assert_not_called()
         entry = self.checkout / 'server/main.cjs'
-        self.assertEqual(self.handshake(entry), NEW)
         self.assertFalse(self.plist.exists())
         self.assertFalse(self.worker.is_symlink())
         self.assertEqual(self.config.read_bytes(), config)
@@ -285,7 +279,11 @@ with patch('daily.subprocess.run') as launch:
         self.assertEqual(self.handshake(entry), VERSION)
         self.assertTrue(self.worker.is_symlink())
         self.assertEqual(self.plist.read_bytes(), before)
-        self.assertEqual(self.plan.path.read_bytes(), plan_bytes)
+        # Before the first scheduled write the wire format closes the legacy write path.
+        snapshot = self.plan.path.parent / 'quarantine' / (hashlib.sha256(plan_bytes).hexdigest() + '.snapshot')
+        self.assertEqual(snapshot.read_bytes(), plan_bytes)
+        self.assertEqual(runner.storage.load(self.plan.path), dict(runner.storage.decode(plan_bytes), schema_version=2))
+        self.assertFalse((self.plan.path.parent / 'format.json').exists())
         when = '2026-12-28T06:15:00+08:00'
         with ThreadPoolExecutor(max_workers=3) as pool:
             tick = pool.submit(self.morning, self.worker, when, 'daily_tick')
@@ -338,10 +336,10 @@ with patch('daily.subprocess.run') as launch, patch('runner.connect') as connect
             with self.subTest(name=name):
                 archive = io.BytesIO(self.data)
                 with ZipFile(archive, 'a') as package:
-                    package.writestr(name, b'fixture')
+                    package.writestr('plugins/coach-mew/' + name if name in ('MANIFEST.json', 'server/MAIN.cjs') else name, b'fixture')
                 archive.seek(0)
                 with ZipFile(archive) as package, self.assertRaises(runner.CoachError):
-                    updates.verify_bundle(package, dict(latest=NEW, repository=REPO))
+                    updates.verify_bundle(package, dict(latest=NEW, repository=REPO, asset=ASSET))
 
     def test_wrong_hash_or_changed_release_leaves_config_and_worker_intact(self):
         entry = self.install()

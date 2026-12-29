@@ -21,6 +21,11 @@ class DistributionTest(unittest.TestCase):
             self.assertNotEqual(instructions, (ROOT / 'AGENTS.md').read_bytes())
             self.assertEqual(instructions, (ROOT / 'scripts/INSTALL.md').read_bytes())
             self.assertEqual([n for n in archive.namelist() if n.endswith('AGENTS.md')], ['AGENTS.md'])
+            self.assertFalse(any(n.endswith('/garmin_acceptance.py') for n in archive.namelist()))
+            for name in ('AGENTS.md','install.cjs', PLUGIN+'server/prompts.json', PLUGIN+'server/runner.py',
+                         PLUGIN+'server/training.cjs', PLUGIN+'scripts/desktop.cjs'):
+                for operation in (b'test_workout',b'watch_trial',b'watch-test',b'device-acceptance'):
+                    self.assertNotIn(operation,archive.read(name),name)
             self.assertFalse(any(n.startswith('docs/') or '/docs/' in n for n in archive.namelist()))
             self.assertEqual(archive.read(PLUGIN + 'server/prompts.json'), (ROOT / 'server/prompts.json').read_bytes())
 

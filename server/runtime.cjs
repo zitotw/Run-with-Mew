@@ -19,4 +19,11 @@ function refreshWorker(server) {
   const result = spawnSync(python, ['-I', path.join(server, 'worker.py')], {encoding:'utf8', timeout:10000});
   if (result.status !== 0) throw Error('晨報背景程式更新未完成。請重新開啟目前使用的應用程式以重試。');
 }
-module.exports = {files, notices: catalog.notices, manifest, manifestPath, refreshWorker};
+async function supervise(action, ...args) {
+  const python = await require('./garmin.cjs').findPython(true,false);
+  const result = spawnSync(python, ['-I',path.join(__dirname,'upgrade.py'),action,...args],
+    {encoding:'utf8',timeout:200000});
+  if(result.status!==0) throw Error(result.stderr?.trim() || 'Upgrade status pending verification');
+  if(result.stdout) process.stdout.write(result.stdout);
+}
+module.exports = {supervise,files, notices: catalog.notices, manifest, manifestPath, refreshWorker};

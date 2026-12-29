@@ -1,7 +1,6 @@
 'use strict';
 const {spawnSync} = require('node:child_process');
 const {mkdirSync} = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
 
@@ -27,8 +26,8 @@ function initial() {
     })), history:[]
   };
 }
-function database() {
-  const dir = path.join(os.homedir(),'Library','Application Support','MarathonCoach','demo');
+function database(home) {
+  const dir = path.join(home,'Library','Application Support','MarathonCoach','demo');
   mkdirSync(dir,{recursive:true,mode:0o700});
   return path.join(dir,'plan.sqlite3');
 }
@@ -56,8 +55,8 @@ function textArg(x, name, max=300) {
   if(typeof x!=='string'||!x.trim()||x.length>max) throw Error('請提供有效的 '+name);
   return x.trim();
 }
-function tool(name,args) {
-  const file=database(), s=read(file);
+function tool(home,name,args) {
+  const file=database(home), s=read(file);
   if(name==='get_demo_week') return calendar(s);
   const run=s.sessions.find(w=>w.id===args.session_id);
   if(!run) throw Error('請先查看範例課表並使用其中的 session_id。');

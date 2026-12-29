@@ -22,6 +22,8 @@ async function main() {
   const action=process.argv[2]||'install';
   if(!['install','check','uninstall'].includes(action)) throw Error('用法：node scripts/install.cjs [install|check|uninstall]');
   if(process.platform!=='darwin'||Number(process.versions.node.split('.')[0])<18) throw Error('此版需要 macOS 與 Node.js 18 以上。');
+  if(action==='install' && process.env.MEW_INSTALL_CHILD!=='1')
+    return require('../server/runtime.cjs').supervise('nested',process.execPath,__filename,'claude',...process.argv.slice(2));
   const dir=path.dirname(cfg);
   if(action==='check'){
     const entry=JSON.parse(readConfig()||'{}').mcpServers?.[key];
@@ -105,7 +107,9 @@ async function main() {
       sharedSchedule?'已取消 Claude 註冊。其他入口沿用本機晨報排程。':'已取消 Claude 註冊並停用本機晨報，跑者紀錄已保留。');
   } finally {if(tmp)fs.rmSync(tmp,{force:true}); fs.closeSync(lockFd);}
 }
-main().catch(e => {
+main().then(async()=>{
+  if(process.argv[2]==='uninstall') await require('../server/runtime.cjs').supervise('removed','claude');
+}).catch(e => {
   console.error(e instanceof SyntaxError ? 'Claude 設定格式有誤，保留原設定。' : e.message);
   process.exitCode = 1;
 });

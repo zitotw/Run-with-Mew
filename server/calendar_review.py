@@ -1,6 +1,7 @@
 """Compare adopted sessions with recorded runs on local calendar dates."""
 from datetime import date, timedelta
-from run_analysis import visible_run
+import planning
+from run_analysis import brief_run
 
 
 def local_window(state):
@@ -64,30 +65,36 @@ def comparison(state, day):
     return row
 
 
-def plan_history(state, first, last):
-    """Retain moves across week boundaries and cancellations, including older adopted plans."""
-    timelines = {}
-    for decision in state['history']:
-        for key, session in decision.get('changes', {}).items():
-            timeline = timelines.setdefault(key, [])
-            if not timeline or timeline[-1]['session'] != session:
-                timeline.append(dict(session=session, at=decision.get('at'), reason=decision.get('reason')))
+def plan_history(state, first, last, *, yesterday=None):
+    """Include cancellations and cross-week moves without transmitting every revision."""
     rows = []
-    for key, current in state['sessions'].items():
-        changes = timelines.get(key, [])
-        versions = [change['session'] for change in changes] or [current]
-        if not any(first <= v['date'] <= last for v in versions + [current]):
-            continue
-        ids = state['matches'].get(key, [])
-        actual = [state['runs'][i] for i in ids if i in state['runs'] and not state['runs'][i].get('absent_since')]
-        if current['removed']:
-            status = 'cancelled'
-        else:
-            status = comparison(state, date.fromisoformat(current['date']))['status']
-        rows.append(dict(id=key, original=versions[0] if changes else None, revisions=changes[1:],
-                         current=current, status=status, matched_ids=ids,
-                         actual=[{k:r.get(k) for k in ('id','start','seconds','km')} for r in actual]))
+    for key, versions in planning.session_versions(state, first, last).items():
+        current = versions[-1]
+        original = versions[0] if versions[0] != current else None
+        if original and original['steps'] == current['steps']:
+            original = dict(original, same_steps_as_current=True)
+            original.pop('steps')
+        status = 'cancelled' if current['removed'] else comparison(state, date.fromisoformat(current['date']))['status']
+        row = dict(id=key, original=original, current=current, status=status, change_count=len(versions)-1)
+        if yesterday and key == (yesterday.get('session') or {}).get('id'):
+            row['current'] = dict(date=current['date'], reference='yesterday.session')
+        if not first <= current['date'] <= last:
+            ids = state['matches'].get(key, [])
+            if ids:
+                row['matched_ids'] = ids
+                row['actual'] = [{k:r.get(k) for k in ('id','start','seconds','km','cached_fields') if k in r}
+                                 for i in ids if (r := state['runs'].get(i)) and not r.get('absent_since')]
+        rows.append(row)
     return sorted(rows, key=lambda row:(row['original'] or row['current'])['date'])
+
+
+def week_day(row, yesterday):
+    if yesterday and row['date'] == yesterday['date']:
+        return dict(date=row['date'], status=row['status'], reference='yesterday')
+    result = {k:v for k,v in row.items() if k != 'session' and v != []}
+    if row['session']:
+        result['session_id'] = row['session']['id']
+    return result
 
 
 def data_quality(state, day):
@@ -97,19 +104,25 @@ def data_quality(state, day):
                 last_query_attempt=state.get('query_attempt'), watch_upload_confirmed=False)
 
 
-def calendar_context(state, day, *, include_week=True):
-    yesterday = comparison(state, day-timedelta(days=1))
+def calendar_context(state, day, *, include_week=True, include_yesterday=True):
     window = state.get('query_window') or {}
-    yesterday['within_last_query'] = window.get('start','~') <= yesterday['date'] <= window.get('end','')
-    facts = dict(yesterday=yesterday, quality=data_quality(state,day),
-                 yesterday_runs=[visible_run(state,state['runs'][key]) for key in yesterday['activity_ids']])
+    facts = dict(quality=data_quality(state, day))
+    yesterday = None
+    if include_yesterday:
+        yesterday = comparison(state, day-timedelta(days=1))
+        yesterday['within_last_query'] = covers(window, yesterday['date'], yesterday['date'])
+        facts.update(yesterday=yesterday, yesterday_runs=[
+            brief_run(state, state['runs'][key]) for key in yesterday['activity_ids']])
     if include_week:
         monday = day-timedelta(days=day.weekday()+7)
         days = [comparison(state,monday+timedelta(days=i)) for i in range(7)]
         start, end = days[0]['date'], days[-1]['date']
         covered = covers(local_window(state), start, end)
-        facts['previous_calendar_week'] = dict(start=start, end=end, days=days,
-            plan_history=plan_history(state,start,end), latest_query_covers_week=covers(window, start, end), local_history_covers_week=covered,
+        facts['previous_calendar_week'] = dict(start=start, end=end,
+            days=[week_day(row, yesterday) for row in days],
+            plan_history=plan_history(state,start,end,yesterday=yesterday),
+            latest_query_covers_week=covers(window, start, end), local_history_covers_week=covered,
             recorded_km=total_or_unknown(days,'recorded_km') if covered else None,
             recorded_seconds=total_or_unknown(days,'recorded_seconds') if covered else None)
+        planning.enrich_week(state,facts['previous_calendar_week'],monday)
     return facts

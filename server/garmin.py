@@ -114,7 +114,10 @@ def guarded_sdk():
 
 def bind_profile(api):
     from personal import Plan
-    Plan(ROOT.parent / 'personal' / 'runner.json').bind(api)
+    import workspace_state
+    path=ROOT.parent / 'personal' / 'runner.json'
+    workspace_state.activate(path)
+    Plan(path).bind(api)
 
 
 
@@ -234,7 +237,12 @@ def start_login(lock):
 
 
 def main(action):
+    import platform_policy
+    ticket = platform_policy.request(ROOT.parent / "personal", action, {})
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if action not in ("garmin_status","disconnect_garmin"):
+        import workspace_state
+        workspace_state.access(ROOT.parent/'personal',write=True)
     if action == "prepare":
         try:
             python = setup()
@@ -251,6 +259,12 @@ def main(action):
         return dict(status="busy", operation=state().get("status"),
                     message="已有操作進行中，請完成 Mac 視窗操作，稍後再查詢。")
     with lock:
+        platform_policy.recheck(ROOT.parent / "personal", action, {}, ticket)
+        if action in ("connect_garmin","get_latest_garmin_run"):
+            workspace_state.access(ROOT.parent/'personal',write=True)
+            workspace_state.require_transition(ROOT.parent/'personal')
+            import maintenance
+            maintenance.require_writable(ROOT.parent/'personal')
         if action == "connect_garmin":
             if login_language() is None:
                 return dict(status='choose_login_language', available=list(LOGIN_TEXT))
@@ -283,8 +297,16 @@ if __name__ == "__main__":
     os.environ.pop("GARMINTOKENS", None)
     try:
         response = main(sys.argv[1])
+    except CoachError as error:
+        response = dict(status='blocked',message=str(error))
     except PermissionError:
         response = dict(status='local_error', message='This process cannot access Coach Mew storage. Check macOS or workspace permissions.')
+    except (OSError,ValueError,subprocess.SubprocessError):
+        response = dict(status='local_error',message='本機連線元件無法完成操作。')
     except Exception:
-        response = {"status":"local_error","message":"本機連線元件無法完成操作。"}
+        response = dict(status='local_error',message='本機連線元件無法完成操作。')
+        import support
+        code = support.unexpected(ROOT.parent/'personal'/'runner.json', sys.argv[1])
+        if code:
+            response.update(invite_local_report=True, diagnostic_code=code)
     print(json.dumps(response))

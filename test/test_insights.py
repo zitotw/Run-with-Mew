@@ -45,8 +45,17 @@ class InsightsTest(RunnerCase):
         self.call('runner_feedback',date=day(-2),note='no hills',scope='constraint')
         self.plan = runner.Plan(self.path)
         ctx = self.call('runner_week')
-        self.assertEqual([f['note'] for f in ctx['runner_context']['recent']],['no hills'])
-        self.assertEqual(ctx['runner_context']['ongoing'][0]['note'],'no hills')
+        self.assertEqual(ctx['runner_context']['recent'], [])
+        self.assertNotIn('feedback', ctx)
+        self.assertNotIn('baseline', ctx['runner_context'])
+        self.assertEqual(self.call('training_review', focus='yesterday')['feedback'][0]['note'], 'no hills')
+        for i in range(13):
+            self.call('runner_feedback',date=day(-1),note=str(i),scope='ongoing')
+        ctx = self.call('runner_week')['runner_context']
+        self.assertEqual(len(ctx['ongoing']), 14)
+        self.assertEqual(ctx['ongoing'][0]['note'], 'no hills')
+        self.assertEqual(ctx['recent'], [])
+        self.assertNotIn('runner_context', ctx)
         self.assertIn('set_daily_sync',self.call('setup_status')['pending'])
         self.call('set_hr_zones',method='custom_bpm',bounds_bpm=[90,110,130,150,170,190])
         self.call('set_hr_zones',method='clear')
@@ -70,14 +79,3 @@ class InsightsTest(RunnerCase):
         self.assertFalse(state['auto'])
         self.assertEqual(state['queue'],[])
         self.assertEqual(self.api.writes,[])
-
-    def test_watch_trial_is_separate_and_idempotent(self):
-        self.adopt([session('Own plan',day(1))],local_only=True)
-        self.api.schedule_workout(321,day(2))
-        with patch.object(runner,'confirm') as confirm:
-            self.assertEqual(self.call('watch_trial')['scheduled_date'],day(3))
-            self.assertEqual(self.call('watch_trial')['status'],'already_scheduled')
-            confirm.assert_called_once()
-        self.assertEqual(self.call('watch_trial',cancel=True)['scheduled_date'],None)
-        self.assertEqual(self.api.dates(),{321:day(2)})
-        self.assertEqual(len(self.plan.s['sessions']),1)

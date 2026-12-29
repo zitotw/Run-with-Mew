@@ -27,10 +27,10 @@ async function findPython(personal, update) {
     }
   }
   if (update) throw Error('檢查或安裝更新需要 macOS 版 Python 3.9–3.14。');
-  throw Error('Garmin 連線需要 macOS 版 Python 3.12–3.14。請從 python.org 安裝後再試；範例課表可獨立使用。');
+  throw Error('Garmin 連線需要 macOS 版 Python 3.12–3.14。請從 python.org 安裝後再試。');
 }
 
-async function garminTool(action, args = {}, personal = false) {
+async function garminTool(action, args = {}, personal = false, revision) {
   const update = action === 'check_coach_update' || action === 'apply_coach_update';
   const group = update ? 'update' : personal ? 'runner' : 'garmin';
   if (!interpreters.has(group)) interpreters.set(group, findPython(personal, update));
@@ -42,10 +42,13 @@ async function garminTool(action, args = {}, personal = false) {
     if (interpreters.get(group) === selection) interpreters.delete(group);
     throw error;
   }
-  const script = path.join(__dirname, personal ? 'runner.py' : 'garmin.py');
+  const script = path.join(__dirname, action === 'platform_role' ? 'platform_policy.py' :
+    personal ? 'runner.py' : 'garmin.py');
   const task = execute(python, ['-I', script, action], {
-    encoding: 'utf8', timeout: personal || action === 'get_latest_garmin_run' ? 450000 : 45000,
-    env: {...process.env, MARATHON_COACH_NODE: process.execPath,
+    encoding: 'utf8', timeout: action==='apply_coach_update' ? 650000 : personal || action === 'get_latest_garmin_run' ? 450000 : 45000,
+    env: {...process.env, ...(revision === undefined ? {} : {MEW_REQUEST_REVISION:String(revision)}),
+      MARATHON_COACH_NODE: process.execPath,
+      MARATHON_COACH_NODE_MAJOR: process.versions.node.split('.')[0],
       COACH_LOGIN_LANGUAGE: action === 'connect_garmin' ? args.language ?? '' : ''},
     maxBuffer: 8 * 1024 * 1024
   });
@@ -65,4 +68,4 @@ async function garminTool(action, args = {}, personal = false) {
     throw Error('本機 Garmin 程序未回傳有效結果。');
   }
 }
-module.exports = {garminTool};
+module.exports = {garminTool,findPython};

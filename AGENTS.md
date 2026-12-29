@@ -12,5 +12,5 @@
 
 ## 發布
 
-- 查看 [發布程序](docs/RELEASING.md)、[版本紀錄](CHANGELOG.md) 和 [.agents/skills/mew-release/SKILL.md](.agents/skills/mew-release/SKILL.md)。
+- 每版依[固定驗收要求](docs/REQUIREMENTS.md)選擇驗收範圍，依[量測標準](docs/BENCHMARKS.md)比較前版。逐版複查[R15舊程式與檔案清理](docs/REQUIREMENTS.md#如何判斷舊程式能否移除)，保留升級及復原仍需要的程式。查看[發布程序](docs/RELEASING.md)、[版本紀錄](CHANGELOG.md) 和 [.agents/skills/mew-release/SKILL.md](.agents/skills/mew-release/SKILL.md)。
 - 僅在要求發布時觸發正式流程。驗證指定提交、全部必要檢查與同一份ZIP的SHA-256。沒有對應記錄就標示待驗證。

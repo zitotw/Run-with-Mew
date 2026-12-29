@@ -37,7 +37,8 @@ class RegressionTest(RunnerCase):
                                         distance=6000, duration=1800)]
             latest = self.call('today_advice')
         self.assertEqual(latest['message']['yesterday']['recorded_km'], 6)
-        self.assertEqual(self.call('briefing_history')['briefings'][-1]['message'], first['message'])
+        self.assertEqual(self.call('briefing_history', full=True)['briefings'][-1]['message'], first['message'])
+        self.assertEqual(self.call('training_review', focus='yesterday')['yesterday']['recorded_km'], 6)
         self.assertEqual(self.api.writes, [])
 
     def test_worker_does_not_consume_update_notice(self):
@@ -95,7 +96,7 @@ class RegressionTest(RunnerCase):
             self.api.activities=[dict(activityId=9,startTimeLocal=day(-1)+' 08:00:00',duration=1600,distance=5000)]
             result=daily.morning(self.plan,now.replace(hour=8),runner.connect,for_chat=True)
         self.assertEqual(result['message']['yesterday']['recorded_km'],5)
-        snapshot=self.call('briefing_history')['briefings'][-1]
+        snapshot=self.call('briefing_history', full=True)['briefings'][-1]
         self.assertEqual(snapshot['original']['yesterday']['activity_ids'],[])
         self.assertEqual(snapshot['message']['yesterday']['activity_ids'],['9'])
 

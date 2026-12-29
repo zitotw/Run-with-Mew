@@ -33,14 +33,16 @@ class WeeklyPlanningTest(CalendarCase):
         self.adopt([dict(id=key, date=day(0))], reason='改到今天')
         self.assertEqual(self.api.dates(), {101: day(0)})
         self.api.activities = [dict(activityId=15, startTimeLocal=day(0)+' 07:00:00', distance=2500, duration=1080)]
-        review = self.call('sync_runs')
+        self.assertEqual(self.call('sync_runs')['query']['awaiting_match'], 1)
+        review = self.call('training_review')
         self.assertEqual(review['match_candidates'][0]['possible_runs'], ['15'])
         self.call('match_runs', session_id=key, activity_ids=['15'])
         self.call('runner_feedback', date=day(0), note='這次時間剛好')
         after = self.call('runner_week', start=day(0))
         self.assertEqual(after['planning_mode'], 'weekly')
         self.assertEqual(after['week'][day(0)][0]['activities'], ['15'])
-        self.assertEqual(after['races'], [])
+        self.assertEqual(after['race_catalog'], [])
+        self.assertNotIn('races', after)
 
     def test_event_stays_optional_until_designated_as_target(self):
         self.call('runner_profile', version=self.plan.s['version'], races=[], availability='週三', goal='維持規律', limits='平日最多半小時')
@@ -59,7 +61,7 @@ class WeeklyPlanningTest(CalendarCase):
             self.assertEqual(prep[field], steady[field])
         self.assertEqual(self.api.writes, [])
         self.adopt([], season='以半馬倒推', reason='採用賽季方向')
-        stale = self.call('plan_preview', version=self.plan.s['version'], changes=[], reason='賽季草案')
+        stale = self.call('plan_preview', save_draft=True, version=self.plan.s['version'], changes=[], reason='賽季草案')
         self.call('runner_profile', version=self.plan.s['version'], races=[])
         self.plan = runner.Plan(self.path)
         with self.assertRaisesRegex(runner.CoachError, '過期'):
@@ -67,7 +69,9 @@ class WeeklyPlanningTest(CalendarCase):
         weekly = self.call('runner_week', start=day(0))
         self.assertEqual(weekly['planning_mode'], 'weekly')
         self.assertEqual(weekly['season'], '')
-        self.assertEqual(weekly['history'][-1]['previous_season'], '以半馬倒推')
+        self.assertNotIn('history', weekly)
+        previous = self.call('runner_week', start=day(0), history=True)
+        self.assertEqual(previous['history'][-1]['previous_season'], '以半馬倒推')
         self.assertEqual(weekly['week'], steady['week'])
         self.assertEqual(weekly['goal'], '維持規律')
         self.assertEqual(self.api.writes, [])

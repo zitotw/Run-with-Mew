@@ -45,9 +45,9 @@ def paused_import(self, api):
         time.sleep(0.02)
     self.s['sync'] = 'ok'
     self.save()
-    return 'ok'
+    return {'sync': 'ok'}
 packaged_runner.connect = lambda plan: None
-packaged_runner.Plan.import_runs = paused_import
+packaged_runner.Plan.sync_activities = paused_import
 print(json.dumps(packaged_runner.main(sys.argv[1], json.load(sys.stdin))))
 `);
   const child = spawn(process.execPath, [path.join(unpack, 'server/main.cjs')], {env: {...process.env, HOME: home}});
@@ -67,7 +67,7 @@ print(json.dumps(packaged_runner.main(sys.argv[1], json.load(sys.stdin))))
     request(4, 'ping');
     request(5, 'tools/list');
     use(6, 'runner_week');
-    use(8, 'garmin_status');
+    use(8,'coach_status',{topic:'garmin'});
     const checks = [await next(), await next(), await next(), await next()].sort((a, b) => a.id - b.id);
     assert.deepEqual(checks.map(r => r.id), [4,5,6,8]);
     assert.deepEqual(checks[0].result, {});
@@ -85,7 +85,7 @@ print(json.dumps(packaged_runner.main(sys.argv[1], json.load(sys.stdin))))
     child.kill();
   }
 });
-test('packed extension: handshake, preview, reschedule, restart, split activities and stale update',t=>{
+test('packed extension: handshake, Garmin status, briefing and input validation',t=>{
   const home=temp(t), pkg=path.join(root,'dist',bundle);
   const unpack=path.join(home,'extensions with spaces');
   execute('/usr/bin/unzip',['-q',pkg,'-d',unpack]);
@@ -99,7 +99,12 @@ test('packed extension: handshake, preview, reschedule, restart, split activitie
   assert.equal(handshake.protocolVersion,'2025-06-18');
   assert.equal(manifest.display_name,'Coach Mew');
   assert.match(handshake.instructions,/中文自稱「喵喵教練」.*「Coach Mew」/);
-  assert.ok(call(entry,home,'tools/list',{}).result.tools.some(t=>t.name==='test_workout'));
+  const tools=call(entry,home,'tools/list',{}).result.tools;
+  assert.ok(tools.some(t=>t.name==='plan_preview'));
+  for (const name of ['test_workout','watch_trial']) {
+    assert.ok(!tools.some(t=>t.name===name));
+    assert.equal(call(entry,home,'tools/call',{name,arguments:{action:'library'}}).error.code,-32601);
+  }
   function use(name,args={}) {
     const r=call(entry,home,'tools/call',{name,arguments:args});
     if(r.error) throw Error(r.error.message);
@@ -108,7 +113,7 @@ test('packed extension: handshake, preview, reschedule, restart, split activitie
   }
   assert.equal(use('check_coach_update',{automatic:true}).status,'quiet');
   assert.equal(use('check_coach_update').status,'source_unconfigured');
-  assert.equal(use('garmin_status').status,'not_connected');
+  assert.equal(use('coach_status',{topic:'garmin'}).status,'not_connected');
   assert.equal(use('morning_briefing').status, 'disabled');
   assert.deepEqual(use('briefing_history').briefings, []);
   const state = path.join(home, 'Library/Application Support/MarathonCoach/personal/runner.json');
@@ -118,14 +123,25 @@ test('packed extension: handshake, preview, reschedule, restart, split activitie
   fs.writeFileSync(state, JSON.stringify(plan));
   const morning = use('morning_briefing');
   assert.equal(morning.status, 'ready');
-  assert.equal(morning.sync, 'failed');
-  assert.equal(morning.message.quality.sync, 'failed');
+  assert.equal(morning.sync, 'not_connected');
+  assert.equal(morning.message.quality.sync, 'not_connected');
   assert.ok(morning.message.schedule.length);
   assert.equal(morning.message.reply_language, null);
-  assert.deepEqual(use('briefing_history', {start:morning.date, days:1}).briefings,
+  const history=use('briefing_history');
+  assert.equal(history.start, morning.date);
+  assert.equal(history.end, morning.date);
+  assert.equal(history.briefings[0].summary.sync,'not_connected');
+  assert.ok(!('message' in history.briefings[0]));
+  assert.throws(()=>use('briefing_history',{full:'true'}),/Invalid tool arguments/);
+  assert.deepEqual(use('briefing_history', {start:morning.date, days:1, full:true}).briefings,
     [{date:morning.date, message:morning.message}]);
-  assert.equal(use('get_latest_garmin_run').status,'not_connected');
+  assert.equal(use('run_details',{latest_garmin:true}).status,'not_connected');
   assert.throws(()=>use('connect_garmin',{password:'dummy'}),/Invalid tool arguments/);
+  for (const old of ['coach.cjs','conditions.py']) assert.equal(fs.existsSync(path.join(unpack,'server',old)),false);
+});
+test('development fixture exercises moves, conflicts and split activities outside the package',t=>{
+  const home=temp(t);
+  const use=(name,args={})=>require('./demo-fixture.cjs').tool(home,name,args);
   const before=use('get_demo_week'), long=before.sessions.find(w=>w.label==='長跑');
   const options={session_id:long.id,to_date:before.days[5].date,plan_version:before.version,reason:'週日沒空',local_only:true};
   assert.equal(use('preview_move',options).change.from,long.date);
@@ -205,7 +221,8 @@ test('agent install from a clean git clone, survives removal of clone, preserves
   for (const name of ['LICENSE','THIRD_PARTY_NOTICES.md']) {
     assert.deepEqual(fs.readFileSync(path.join(path.dirname(entry),name)), fs.readFileSync(path.join(root,name)));
   }
-  assert.ok(call(entry,home,'tools/call',{name:'get_demo_week'}).result);
+  assert.equal(call(entry,home,'tools/call',{name:'get_demo_week'}).error.code,-32601);
+  assert.ok(call(entry,home,'tools/call',{name:'runner_week'}).result.content);
   install(repo,'uninstall');assert.deepEqual(JSON.parse(fs.readFileSync(config)),original);
   fs.writeFileSync(config,'{"mcpServers":{"marathon-coach-demo":{"command":"other"}}}');
   const conflict=fs.readFileSync(config,'utf8');
@@ -240,11 +257,18 @@ test('packed runner keeps single-session changes separate from recurring prefere
   const firstWeek = use('runner_profile', {availability:'週四'});
   assert.equal(firstWeek.planning_mode, 'weekly');
   assert.deepEqual(firstWeek.races, []);
-  use('runner_profile', {...settings, version:firstWeek.version});
+  const initial = use('runner_profile', {...settings, version:firstWeek.version});
+  assert.deepEqual(initial.races, races);
   const steps = [{kind:'warmup',unit:'seconds',value:300},{kind:'run',unit:'seconds',value:1500,pace:[360,390]}];
   function week(offset = 0) { return use('runner_week', {start:dateLater(offset)}); }
   function adopt(changes, reason) {
-    const draft = use('plan_preview', {version:week().version, local_only:true, changes, reason});
+    const options = {version:week().version, local_only:true, changes, reason};
+    const trial = use('plan_preview', options);
+    assert.equal(trial.saved, false);
+    assert.equal(trial.preview.key, undefined);
+    assert.equal(use('runner_week', {draft:'plan'}).status, 'no_draft');
+    const draft = use('plan_preview', {...options, save_draft:true});
+    assert.equal(use('runner_week', {draft:'plan'}).preview.key, draft.preview.key);
     assert.equal(use('plan_accept', {draft_key:draft.preview.key}).committed, true);
   }
   adopt([0,7].map(offset => ({name:'輕鬆跑',date:dateLater(offset),steps})), '預先排兩堂週四課');
@@ -253,15 +277,27 @@ test('packed runner keeps single-session changes separate from recurring prefere
   adopt([{id:first.id, date:dateLater(1)}], '這週四那堂改週五');
   const moved = week();
   assert.deepEqual(moved.week[dateLater(0)], []);
-  assert.deepEqual(moved.week[dateLater(1)], [{...first, date:dateLater(1)}]);
+  const rationale=moved.week[dateLater(1)][0].rationale;
+  assert.equal(rationale.original,null);
+  assert.equal(rationale.needs_review,true);
+  assert.equal(rationale.reason,'這週四那堂改週五');
+  assert.ok(!('history' in moved));
+  const revisions = use('runner_week', {history:true, session_id:first.id});
+  assert.equal(revisions.history.at(-1).reason, rationale.reason);
+  assert.deepEqual(moved.week[dateLater(1)], [{...first, date:dateLater(1),rationale}]);
+  assert.deepEqual(moved.race_catalog, initial.race_catalog);
+  assert.deepEqual(moved.race_catalog.map(({race_id, ...race}) => race), races);
+  assert.ok(moved.race_catalog.every(r=>r.race_id));
+  assert.ok(!('races' in moved));
   assert.deepEqual(week(7).week[dateLater(7)], second);
-  for (const [key, value] of Object.entries(settings)) assert.deepEqual(moved[key], value);
+  for (const key of ['availability','goal','limits','baseline']) assert.deepEqual(moved[key], settings[key]);
 
   const changed = use('runner_profile', {version:moved.version, availability:'週二、五、日'});
   const after = week();
   assert.equal(after.version, changed.version);
   assert.equal(after.availability, '週二、五、日');
-  for (const key of ['races','goal','limits','baseline']) assert.deepEqual(after[key], settings[key]);
+  assert.deepEqual(after.race_catalog, initial.race_catalog);
+  for (const key of ['goal','limits','baseline']) assert.deepEqual(after[key], settings[key]);
   assert.deepEqual(after.week, moved.week);
   assert.deepEqual(week(7).week[dateLater(7)], second);
   assert.equal(after.pending, 0);

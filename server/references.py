@@ -76,15 +76,34 @@ def method_preview(plan, args):
         provenance.update(reading_status='source_excerpt', unit=reading['unit'],
                           character_ranges={str(n): reading.get('ranges', {}).get(str(n)) for n in locations})
     draft['provenance'] = provenance
-    key = uuid4().hex
-    plan.s.update(method_draft=draft, method_key=key)
-    plan.save()
-    return dict(draft=draft, key=key)
+    if args.get('save_draft') is not True:
+        return dict(saved=False, draft=draft)
+    identity = reading['identity'] if locations else None
+    if (not plan.s.get('method_key') or plan.s.get('method_draft') != draft
+            or identity!=plan.s.get('draft_edition')):
+        check(args.get('prior_key') == plan.s.get('method_key'),
+              'Saved method changed. Review the latest method before replacing it.')
+        plan.s.update(method_draft=draft, method_key=uuid4().hex, draft_edition=identity)
+        plan.save()
+    return dict(saved=True, draft=draft, key=plan.s['method_key'])
+
+
+def verify_method(state,method,field='method_edition'):
+    proof=method.get('provenance') or {}
+    if proof.get('reading_status')!='source_excerpt':
+        return
+    path=Path(state.get('document') or '')
+    reading=state.get('document_reading',{})
+    check(path.is_file() and reading.get('identity')==document_identity(path)
+          and state.get(field)==reading['identity'],
+          'The selected source changed. Review the cited sections before reuse.')
 
 
 def method_accept(plan, args):
     state = plan.s
     check(state.get('method_key') and args['key'] == state['method_key'], '請先檢視方法摘要')
+    verify_method(state,state['method_draft'],'draft_edition')
+    state['method_edition']=state.pop('draft_edition',None)
     state['method'] = state.pop('method_draft')
     del state['method_key']
     state['version'] += 1
@@ -93,13 +112,19 @@ def method_accept(plan, args):
 
 
 def search_research(plan, args):
-    articles = search(args)
     readings = plan.s.setdefault('research_readings', {})
-    for item in articles:
-        record = readings.setdefault(item['pmid'], {})
-        record.update({key: value for key, value in item.items() if key != 'abstract'})
+    results = []
+    for item in search(args):
+        metadata = {k:item.get(k) for k in ('pmid','title','pmcid','url')}
+        metadata.update(reading_status='metadata_only',has_abstract=bool(item.get('abstract')))
+        record = readings.get(item['pmid'],{})
+        if any(record.get(k)!=metadata[k] for k in ('title','pmcid','url')):
+            record = {}
+        record.update(metadata)
+        readings[item['pmid']] = record
+        results.append(metadata)
     plan.save()
-    return dict(articles=articles, default_evidence=EVIDENCE)
+    return dict(articles=results, default_evidence=EVIDENCE)
 
 
 def read_research_section(plan, args):
@@ -170,7 +195,7 @@ def research_section(article, section=None, paragraph=1, offset=0, source="full_
     """A table of contents is not a reading receipt. Only return a receipt with actual text."""
     if source == 'abstract':
         found = articles_by_id([article['pmid']], offset)
-        check(found and found[0]['abstract'], 'Abstract unavailable')
+        check(found and found[0]['pmid']==article['pmid'] and found[0]['abstract'], 'Abstract unavailable')
         part = found[0]
         text = part.pop('abstract')
         digest = hashlib.sha256(text.encode()).hexdigest()[:16]
@@ -238,6 +263,7 @@ def decision_sources(state, args):
     if args.get('use_adopted_method'):
         method=state.get('method')
         check(method,'No adopted method')
+        verify_method(state,method)
         sources.append(dict(source=method['source'],rules=method['rules'],applies_when=method.get('applies_when'),
                             coaching_adjustment=method.get('coaching_adjustment'),
                             provenance=method.get('provenance',{'reading_status':'unverified_legacy'})))

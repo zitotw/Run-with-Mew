@@ -5,6 +5,15 @@ from uuid import uuid4
 class CoachError(ValueError):
     pass
 
+
+class AuthenticationRequired(CoachError):
+    """An existing Garmin session needs renewed credentials."""
+
+
+class NotConnected(CoachError):
+    """No saved session. This is a supported local-only mode."""
+
+
 def check(ok, message):
     if not ok:
         raise CoachError(message)

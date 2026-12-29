@@ -1,5 +1,6 @@
 """Update this extension from the public GitHub repository named in its manifest."""
 import hashlib
+import notices
 from http.client import HTTPException
 import json
 import os
@@ -50,13 +51,13 @@ class ReleaseRedirect(HTTPRedirectHandler):
 def download(url, limit):
     request = Request(url, headers={'User-Agent': 'MarathonCoach-Updater', 'Accept':
                       'application/vnd.github+json' if url.startswith('https://api.github.com/') else 'application/octet-stream'})
-    with build_opener(ReleaseRedirect()).open(request, timeout=6) as response:
+    with build_opener(ReleaseRedirect()).open(request, timeout=15 if url.startswith('https://api.github.com/') else 40) as response:
         data = response.read(limit + 1)
     check(len(data) <= limit, '更新檔案超過大小限制。')
     return data
 
 
-def latest(server=None):
+def latest(server=None, *, target_older_hosts=False):
     manifest = json.loads(manifest_path(server or SERVER).read_bytes())
     current = manifest['version']
     repo = repository(manifest)
@@ -70,12 +71,9 @@ def latest(server=None):
         check(isinstance(tag, str) and tag.startswith('v') and not release['draft'] and not release['prerelease'],
               '無法使用此發行版本。')
         version = tag[1:]
-        if version_number(version) <= version_number(current):
+        if version_number(version) < version_number(current) or (version==current and not target_older_hosts):
             return dict(base, status='up_to_date', latest=version)
-        host = os.environ.get('MARATHON_COACH_HOST')
         name = f'coach-mew-desktop-v{version}.zip'
-        if host not in ('codex', 'antigravity') and not any(a.get('name') == name for a in release['assets']):
-            name = f'marathon-coach-v{version}.mcpb'  # Releases before the shared ZIP.
         url = f'https://github.com/{repo}/releases/download/{tag}/{name}'
         assets = [a for a in release['assets'] if a.get('name') == name and a.get('state') == 'uploaded']
         check(len(assets) == 1, '此版本尚無可用的安裝包。')
@@ -96,48 +94,35 @@ def latest(server=None):
     return dict(base, status='unavailable', message='這次無法取得 GitHub Releases 更新資訊。')
 
 
-def monthly_notice(plan, day):
-    """Reserve the local first-of-month check under the shared runner lock."""
-    month = day.strftime('%Y-%m')
-    if day.day != 1 or plan.s.get('release_check_month') == month:
+def current_version():
+    return json.loads(manifest_path(SERVER).read_bytes())['version']
+
+
+def monthly_notice(plan, day, *, silent=False):
+    try:
+        if silent:
+            return notices.lookup(plan.path.parent,day,latest,current_version(),legacy=plan.s,silent=True)
+        return notices.automatic(plan, day, latest, current_version())
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        # A broken maintenance cache must not block training or replace the corrupt file.
         return None
-    plan.s['release_check_month'] = month
-    plan.s.pop('next_release_check', None)
-    plan.save()
-    release = latest()
-    if release['status'] == 'available' and release['latest'] not in plan.s.get('release_notices', []):
-        notice = dict(version=release['latest'], summary=release['summary'])
-        plan.s['pending_release'] = notice
-        plan.save()
-        return notice
-    if release['status'] == 'up_to_date' and plan.s.pop('pending_release', None):
-        plan.save()
-    return None
 
 
 def pending_notice(plan):
-    notice = plan.s.get('pending_release')
-    if notice and notice['version'] not in plan.s.get('release_notices', []):
-        current = json.loads(manifest_path(SERVER).read_bytes())['version']
-        if version_number(notice['version']) > version_number(current):
-            return notice
+    try:
+        return notices.status(plan, current_version())
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        return None
 
 
 def confirm_notice(plan, args):
-    version = args['version']
-    check(args.get('evidence') in ('runner_acknowledged','host_receipt'), 'Delivery evidence required.')
-    if version in plan.s.get('release_notices', []):
-        return dict(status='already_confirmed')
-    check((plan.s.get('pending_release') or {}).get('version') == version, 'Unknown release notice.')
-    plan.s.setdefault('release_notices', []).append(version)
-    del plan.s['pending_release']
-    plan.save()
-    return dict(status='confirmed')
+    return notices.respond(plan, args, current_version())
 
 
 def verify_bundle(package, release):
     names = package.namelist()
-    prefix = 'plugins/coach-mew/' if release.get('asset', '').endswith('.zip') else ''
+    check(release.get('asset') == f"coach-mew-desktop-v{release['latest']}.zip", 'The desktop ZIP is required')
+    prefix = 'plugins/coach-mew/'
     check(len(names) == len({name.casefold() for name in names}) and len(names) <= 256 and prefix + 'manifest.json' in names,
           '更新包目錄無效。')
     total = 0
@@ -158,25 +143,41 @@ def verify_bundle(package, release):
     return prefix
 
 
-def apply(version, server=None):
+def apply(version, server=None, hosts=None):
     server = server or SERVER
-    release = latest(server)
+    from upgrade import before_download, identify, previous
+    from maintenance import HOSTS, download_path, retain_download
+    selected=list(dict.fromkeys(hosts or []))
+    if hosts is not None:
+        check(selected and set(selected)<=set(HOSTS), 'Select installed platforms')
+        for name in selected:
+            actual=identify(name,previous(name))
+            check(actual and version_number(actual)<version_number(version),'Check installed versions first')
+    release = latest(server,target_older_hosts=True) if selected else latest(server)
     if release['status'] != 'available':
         return release
     check(release['latest'] == version, '公開版本已變更，請重新檢查版本。')
     host = os.environ.get('MARATHON_COACH_HOST')
-    if host in ('codex', 'antigravity'):
+    if not selected and host in ('codex', 'antigravity'):
         return dict(status='manual_install_required', host=host, version=version,
                     asset=release['asset'], url=release['url'], digest=release['digest'],
                     message='請下載新版 ZIP，依 README 在原應用程式安裝，再開新對話確認版本。')
     support = Path.home() / 'Library/Application Support/MarathonCoach'
     scripted = server.parent.resolve() == (support / 'runtime').resolve() and re.fullmatch('[0-9a-f]{64}', server.name)
-    check(scripted or (server.name == 'server' and (server.parent / 'manifest.json').is_file()),
+    check(selected or scripted or (server.name == 'server' and (server.parent / 'manifest.json').is_file()),
           '無法辨識原安裝方式。')
+    before_download(support/'personal',selected or ['claude'])
     folder = support / 'updates'
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        data = download(release['url'], release['size'])
+        retained=download_path(support/'personal',release['digest'])
+        data=None
+        if (selected or scripted) and not retained.is_symlink() and retained.is_file() and retained.stat().st_size==release['size']:
+            cached=retained.read_bytes()
+            if 'sha256:'+hashlib.sha256(cached).hexdigest()==release['digest']:
+                data=cached
+        if data is None:
+            data = download(release['url'], release['size'])
         check(len(data) == release['size'] and 'sha256:' + hashlib.sha256(data).hexdigest() == release['digest'],
               '下載的安裝包與 GitHub SHA-256 不符。')
         with TemporaryDirectory(dir=folder) as tmp:
@@ -185,28 +186,39 @@ def apply(version, server=None):
             archive.write_bytes(data)
             with ZipFile(archive) as package:
                 prefix = verify_bundle(package, release)
-                if scripted:
+                if selected:
+                    check('install.cjs' in package.namelist(),'The desktop ZIP is required')
+                if selected or scripted:
                     package.extractall(tmp / 'source')
+                    retain_download(support/'personal', version, release['digest'], selected or ['claude'], data)
+            if selected:
+                node=os.environ.get('MARATHON_COACH_NODE')
+                check(node and Path(node).is_absolute(),'A verified desktop Node.js runtime is required.')
+                completed=[]
+                for name in selected:
+                    result=subprocess.run([node,str(tmp/'source/install.cjs'),name],
+                                          capture_output=True,timeout=180,
+                                          env=dict(os.environ,MEW_ZIP_SHA256=release['digest']))
+                    if result.returncode:
+                        return dict(status='partial' if completed else 'blocked',restart_required=completed,
+                                    failed=name, remaining=selected[len(completed):], version=version,
+                                    message=result.stderr.decode(errors='replace')[:240])
+                    completed.append(name)
+                return dict(status='restart_required',hosts=completed,version=version)
             if scripted:
                 node = os.environ.get('MARATHON_COACH_NODE')
                 check(node and Path(node).is_absolute(), '無法取得執行中的 Node.js。')
                 result = subprocess.run([node, str(tmp / 'source' / prefix / 'scripts/install.cjs'), 'install',
-                                         '--from-entry', str(server / 'main.cjs')], capture_output=True, timeout=40)
+                                         '--from-entry', str(server / 'main.cjs')], capture_output=True, timeout=160,
+                                         env=dict(os.environ,MEW_ZIP_SHA256=release['digest']))
                 check(result.returncode == 0, result.stderr.decode(errors='replace').strip()[:300] or '更新未完成。')
                 return dict(status='restart_required', version=version, message='請完整退出並重開 Claude Desktop 以載入新版。')
             target = folder / release['asset']
             os.replace(archive, target)
-            if prefix:
-                return dict(status='manual_install_required', version=version, file=str(target),
-                            message='請先在 Claude Extensions 移除舊擴充，再解壓縮 ZIP，執行 '
-                            'node plugins/coach-mew/scripts/install.cjs install，完整重開 Claude。'
-                            '課表和登入資料會保留，若有晨報排程請確認仍啟用。')
-            result = subprocess.run(['/usr/bin/open', '-a', 'Claude', str(target)], capture_output=True, timeout=20)
-            if result.returncode:
-                return dict(status='manual_install_required', version=version, file=str(target),
-                            message='請在 Claude Desktop 的 Extensions 選取已下載的安裝包。')
-            return dict(status='awaiting_confirmation', version=version, file=str(target),
-                        message='請在 Claude Desktop 確認安裝，再依提示重新開啟。')
+            return dict(status='manual_install_required', version=version, file=str(target),
+                        message='請先在 Claude Extensions 移除舊擴充，再解壓縮 ZIP，執行 '
+                        'node plugins/coach-mew/scripts/install.cjs install，完整重開 Claude。'
+                        '課表和登入資料會保留，若有晨報排程請確認仍啟用。')
     except CoachError:
         raise
     except (BadZipFile, HTTPException, KeyError, ValueError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as err:

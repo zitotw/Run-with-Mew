@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta
+import json
 from pathlib import Path
 import plistlib
 from unittest.mock import Mock, patch
@@ -21,11 +22,33 @@ class MorningTest(CalendarCase):
     def morning(self, at=MONDAY):
         return daily.morning(self.plan, at, self.connect)
 
+    def test_monthly_hint_is_local_and_stops_after_success_or_retry_limit(self):
+        root = self.path.parent
+        today = date(2027, 1, 1)
+        def due(day):
+            return runner.notices.due(root, day, runner.updates.current_version())
+        self.assertTrue(self.call('setup_status')['update_due'])
+        self.assertFalse((root/'updates.json').exists())
+        self.assertTrue(due(today))
+        with patch.object(runner.updates, 'latest', return_value={'status':'unavailable'}) as lookup:
+            for offset in range(4):
+                when = today + timedelta(days=offset)
+                self.assertTrue(due(when))
+                runner.updates.monthly_notice(self.plan, when)
+                self.assertFalse(due(when))
+            self.assertFalse(due(today + timedelta(days=10)))
+            self.assertEqual(lookup.call_count, 4)
+        february = date(2027, 2, 1)
+        self.assertTrue(due(february))
+        runner.updates.monthly_notice(self.plan, february)
+        self.assertFalse(due(february))
+
     def test_monthly_check_is_shared_across_hosts_restarts_and_new_year(self):
         first = datetime.fromisoformat('2026-12-01T04:00:00+08:00')
         self.plan.s['next_release_check'] = first.timestamp() + 86400  # previous daily cadence
         release = dict(status='available', latest='2.0.0', summary='New feature')
         with patch.object(daily.updates, 'latest', return_value=release) as lookup:
+            self.plan.path.with_name('updates.json').write_text('{"month":"2026-11","done":true}')
             self.assertNotIn('release', self.morning(first - timedelta(days=1))['message'])
             lookup.assert_not_called()
             prepared = self.morning(first)['message']
@@ -42,13 +65,47 @@ class MorningTest(CalendarCase):
             self.assertNotIn('release', self.morning(first.replace(year=2027, month=1))['message'])
             self.assertEqual(lookup.call_count, 2)
 
-    def test_failed_first_of_month_lookup_still_counts_as_the_one_attempt(self):
+    def test_failed_lookup_retries_next_day_and_resets_monthly(self):
         with patch.object(daily.updates, 'latest', return_value={'status':'unavailable'}) as lookup:
             for check_date in (date(2027, 1, 31), date(2027, 2, 1), date(2027, 2, 1), date(2027, 2, 2)):
                 self.assertIsNone(daily.updates.monthly_notice(runner.Plan(self.path), check_date))
-            lookup.assert_called_once()
+            self.assertEqual(lookup.call_count, 3)
             daily.updates.monthly_notice(runner.Plan(self.path), date(2027, 3, 1))
-            self.assertEqual(lookup.call_count, 2)
+            self.assertEqual(lookup.call_count, 4)
+
+    def test_monday_presentation_is_not_a_change_but_new_feedback_is(self):
+        self.plan.s['sessions'] = {'a': session('Easy', '2026-12-28', 25, id='a', removed=False)}
+        self.plan.s['history'] = [dict(changes={'a': self.plan.s['sessions']['a']}, reason='Base',
+                                       sources=['example'])]
+        self.plan.s['week_plans'] = {'2026-12-28': [dict(goal='Easy', days=[
+            dict(date='2026-12-28'), dict(date='2026-12-29')])]}
+        self.plan.s['feedback'] = [dict(date='2026-12-23', note='old')]
+        self.plan.s['method'] = dict(name='Training')
+        day = MONDAY.date()
+        run = dict(date=str(day), activity_sync='ok', review_status='ready')
+        self.plan.s.update(morning_run=run, sync='ok')
+        saved = daily.briefing_facts(self.plan, day, run)
+        original = json.dumps(saved, sort_keys=True)
+        self.plan.s['briefings'] = {str(day): saved}
+        daily.platform_policy.delivery_table(self.plan.s, create=True)[str(day)] = dict(id='read')
+
+        def compare():
+            facts = daily.decision_facts(self.plan, day)
+            shared = daily.daily_decision.for_briefing(self.plan, facts, saved)
+            with patch.object(daily, 'import_morning_activities', return_value=(run.copy(), None)):
+                result = daily.today_advice(self.plan, MONDAY, self.connect, seen='read')
+            return shared, result
+
+        shared, result = compare()
+        self.assertNotIn('current', shared)
+        self.assertEqual(result['status'], 'unchanged')
+        self.plan.s['feedback'].append(dict(date=str(day), note='new'))
+        shared, result = compare()
+        self.assertEqual(set(shared['current']), {'runner_context'})
+        self.assertEqual(result['changed_since_briefing'], ['runner_context'])
+        self.assertEqual(result['changes']['runner_context']['recent'][0]['note'], 'new')
+        self.assertEqual(json.dumps(saved, sort_keys=True), original)
+        self.assertEqual(len(saved['schedule']), 7)
 
     def test_monday_is_one_message_with_seven_dates_across_year_boundary(self):
         scheduled = session('輕鬆跑', '2026-12-28', 25, id='a', removed=False)
@@ -81,9 +138,62 @@ class MorningTest(CalendarCase):
         self.assertNotIn('previous_calendar_week', tuesday['message'])
         self.assertEqual(len(tuesday['message']['schedule']),1)
         self.assertEqual(self.connect.call_count, 2)
-        entries = self.call('briefing_history', start='2026-12-28', days=2)['briefings']
+        entries = self.call('briefing_history', start='2026-12-28', days=2, full=True)['briefings']
         self.assertEqual([row['message'] for row in entries], [first['message'], tuesday['message']])
         self.assertEqual(self.call('briefing_history', start='2026-12-27', days=1)['briefings'], [])
+
+    def test_history_defaults_to_today_without_falling_back_or_exposing_old_text(self):
+        self.plan.s['briefings'] = {day(-1): 'earlier text'}
+        self.assertEqual(self.call('briefing_history'), dict(start=day(0), end=day(0), briefings=[]))
+        self.plan.s['briefings'][day(0)] = 'legacy text'
+        result = self.call('briefing_history')
+        self.assertEqual(result['briefings'], [dict(date=day(0), summary={'format':'legacy_text'})])
+        self.assertEqual(self.call('briefing_history', full=True)['briefings'],
+                         [dict(date=day(0), message='legacy text')])
+        for args in (dict(full='false'), dict(full=1), dict(days=0), dict(days=32)):
+            with self.assertRaises(runner.CoachError):
+                self.call('briefing_history', **args)
+
+    def test_history_summarizes_only_the_requested_days_without_altering_snapshots(self):
+        key = '2026-12-28'
+        self.plan.s['sessions']['a'] = session('Easy', key, 25, id='a', removed=False)
+        self.plan.s['sessions']['b'] = session('Later', '2027-01-03', id='b', removed=False)
+        snapshot = self.morning()['message']
+        self.plan.s['original_briefings'] = {key: {'feedback':'private original'}}
+        self.plan.save()
+        before = self.path.read_bytes()
+        row, = self.call('briefing_history', start=key, days=7, include_delivery=True)['briefings']
+        self.assertEqual(row['date'], key)
+        self.assertEqual(row['summary']['plan'], dict(name='Easy', seconds=1500))
+        self.assertEqual(row['summary']['sync'], 'ok')
+        self.assertEqual(row['delivery'], {'status':'generated'})
+        self.assertNotIn('message', row)
+        self.assertNotIn('original', row)
+        self.assertNotIn('Later', json.dumps(row))
+        self.assertNotIn('private original', json.dumps(row))
+        complete, = self.call('briefing_history', start=key, full=True)['briefings']
+        self.assertEqual(complete['message'], snapshot)
+        self.assertEqual(complete['original'], {'feedback':'private original'})
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_history_keeps_skips_and_unknowns_separate_and_limits_payload(self):
+        self.plan.s['briefings'] = {
+            day(i): dict(sync='failed', review_status='sync_unavailable',
+                         schedule=[dict(date=day(i), skipped=i == 0, session=None)],
+                         yesterday=dict(status='no_matching_record', activity_ids=[], recorded_km=0),
+                         feedback=['sensitive note' * 200], yesterday_runs=[{'id':'sensitive id'}])
+            for i in range(-31, 1)
+        }
+        for days in (7, 31):
+            result = self.call('briefing_history', days=days)
+            rows = result['briefings']
+            self.assertEqual([r['date'] for r in rows], [day(i) for i in range(1-days, 1)])
+            self.assertEqual(rows[-1]['summary']['plan'], {'status':'runner_confirmed_skip'})
+            self.assertEqual(rows[0]['summary']['plan'], {'status':'unknown'})
+            self.assertEqual(rows[0]['summary']['yesterday'], {'status':'no_matching_record'})
+            self.assertEqual(rows[0]['summary']['sync'], 'failed')
+            self.assertNotIn('sensitive', json.dumps(result))
+            self.assertLess(len(json.dumps(result)), len(json.dumps(self.call('briefing_history', days=days, full=True))) / 5)
 
     def test_failed_sync_reports_local_plan_and_a_retry_updates_the_same_day(self):
         self.plan.s['sessions']['a'] = session('輕鬆跑', '2026-12-28', id='a', removed=False)
@@ -104,10 +214,39 @@ class MorningTest(CalendarCase):
         self.connect.assert_not_called()
         self.assertNotIn('briefings', self.plan.s)
 
+    def test_sync_only_keeps_recovery_and_never_starts_a_briefing(self):
+        self.plan.bind(self.api)
+        self.plan.s['daily'].update(enabled=False, background_sync=True)
+        self.assertEqual(daily.morning(self.plan, MONDAY, self.connect, for_chat=True)['status'], 'disabled')
+        self.connect.assert_not_called()
+        with patch.object(self.plan, 'review') as review:
+            for _ in range(2):
+                self.assertEqual(self.morning(), {'status':'sync_only', 'sync':'ok'})
+            review.assert_not_called()
+        self.connect.assert_called_once()
+        saved = runner.Plan(self.path).s
+        self.assertEqual(saved['morning_run']['recovery']['date'], str(MONDAY.date()))
+        self.assertEqual(len(saved['daily_review']['weeks']), 4)
+        self.assertNotIn('briefings', saved)
+        self.assertNotIn('briefing_delivery', saved)
+        self.assertFalse(self.api.writes)
+
+    def test_today_only_omits_week_and_detects_changes_without_new_runs(self):
+        self.morning()
+        self.api.get_stats = Mock(return_value={'restingHeartRate':61})
+        self.call('runner_feedback', date=str(MONDAY.date()), scope='constraint', note='avoid hills')
+        result = daily.today_advice(self.plan, MONDAY, self.connect)
+        self.assertNotIn('previous_calendar_week', result['message'])
+        self.assertEqual(len(result['message']['schedule']), 1)
+        self.assertNotIn('schedule', result['changed_since_briefing'])
+        self.assertIn('today_recovery', result['changed_since_briefing'])
+        self.assertIn('runner_context', result['changed_since_briefing'])
+        self.assertEqual(json.dumps(result).count('avoid hills'), 1)
+
     def test_review_failure_preserves_import_and_retries_locally_after_restart(self):
         self.api.activities = [dict(activityId=11, startTimeLocal=day(0)+' 07:00:00',
                                     distance=4000, duration=1800)]
-        with patch.object(self.plan, 'review', side_effect=KeyError('local fixture')):
+        with patch.object(self.plan, 'local_stats', side_effect=KeyError('local fixture')):
             first = self.morning()
         self.assertEqual(first['sync'], 'ok')
         self.assertEqual(first['message']['review_status'], 'failed')
@@ -120,11 +259,12 @@ class MorningTest(CalendarCase):
         self.assertEqual(retry['message']['review_status'], 'ready')
         self.connect.assert_called_once()
 
-    def test_manual_sync_preserves_import_if_local_review_fails(self):
-        with patch.object(self.plan, 'review', side_effect=ValueError('local fixture')):
+    def test_manual_sync_is_independent_of_local_review(self):
+        with patch.object(self.plan, 'review', side_effect=ValueError('local fixture')) as review:
             response = self.call('sync_runs')
         self.assertEqual(response['sync'], 'ok')
-        self.assertEqual(response['retry_with'], 'training_review')
+        review.assert_not_called()
+        self.assertNotIn('retry_with', response)
         self.assertEqual(runner.Plan(self.path).s['sync'], 'ok')
 
     def test_calendar_calculation_failure_still_reports_schedule_and_sync(self):
@@ -141,7 +281,7 @@ class MorningTest(CalendarCase):
     def test_morning_processes_today_first_without_repeating_calendar_writes(self):
         self.call('runner_profile', availability='any')
         changes = [session('Easy', day(n)) for n in range(7, -1, -1)]
-        draft = self.call('plan_preview', version=self.plan.s['version'], reason='test', changes=changes)
+        draft = self.call('plan_preview', save_draft=True, version=self.plan.s['version'], reason='test', changes=changes)
         self.plan.adopt(draft['preview']['key'])
         at = datetime.combine(date.today(), MONDAY.timetz())
         first = self.morning(at)
@@ -153,7 +293,7 @@ class MorningTest(CalendarCase):
 
     def test_transient_failure_and_lost_ack_retry_without_duplicate(self):
         self.call('runner_profile', availability='any')
-        draft = self.call('plan_preview', version=self.plan.s['version'], reason='fixture',
+        draft = self.call('plan_preview', save_draft=True, version=self.plan.s['version'], reason='fixture',
                           changes=[session('Easy', day(0))])
         self.plan.adopt(draft['preview']['key'])
         at = datetime.combine(date.today(), MONDAY.timetz())
@@ -229,7 +369,7 @@ class MorningTest(CalendarCase):
         chat=daily.morning(self.plan,MONDAY,self.connect,for_chat=True)
         self.assertEqual(chat['sync'],'failed')
         self.assertEqual(self.morning()['sync'],'ok')
-        row=daily.history(self.plan,chat['date'],1,include_delivery=True)['briefings'][0]
+        row=daily.history(self.plan,chat['date'],1,include_delivery=True,full=True)['briefings'][0]
         self.assertEqual(row['message'],chat['message'])
         self.assertEqual(row['delivery'],dict(status='generated',delivery_id=chat['delivery_id']))
 
@@ -267,4 +407,5 @@ class MorningTest(CalendarCase):
             again = self.call('set_daily_sync', initial_setup=True, language='en')
             self.assertFalse(again['enabled'])
             self.assertNotIn('chat_task', again)
-            self.assertFalse(plist.exists())
+            self.assertTrue(plist.exists())
+            self.assertTrue(again['background_sync'])

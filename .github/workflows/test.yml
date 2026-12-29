@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Version tag matching manifest.json, for example v0.9.21
+        description: Version tag matching manifest.json (vX.Y.Z)
         type: string
         required: true
       publish:
@@ -82,10 +82,25 @@ jobs:
         with:
           name: candidate-${{ github.sha }}
           path: dist
+      - name: Fetch genuine previous releases once per test matrix
+        if: matrix.python == '3.13'
+        run: |
+          previous="$(python scripts/previous.py)"
+          test -f "$previous"
+          echo "MEW_PREVIOUS_ZIP=$previous" >> "$GITHUB_ENV"
       - name: Test the exact ZIP from build
         env:
+          MEW_MATRIX_FAST: ${{ matrix.python == '3.13' && '0' || '1' }}
           CANDIDATE_SHA256: ${{ needs.build.outputs.sha256 }}
         run: python scripts/check.py --test-candidate
+      - name: Validate candidate evidence without publishing
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/test/v') && matrix.python == '3.13'
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          DIGEST: ${{ needs.build.outputs.sha256 }}
+        run: |
+          test "$GITHUB_REF_NAME" = "test/$TAG"
+          python scripts/acceptance.py "$TAG" --sha256 "$DIGEST"
 
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.publish == true && github.ref == 'refs/heads/main'
@@ -103,6 +118,11 @@ jobs:
         with:
           name: candidate-${{ github.sha }}
           path: dist
+      - name: Check release requirements, reviewed dialogues and benchmarks
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          DIGEST: ${{ needs.build.outputs.sha256 }}
+        run: python3 scripts/acceptance.py "$TAG" --sha256 "$DIGEST"
       - name: Verify, stage, publish and download the same ZIP
         env:
           PUBLISH_APPROVED: ${{ inputs.publish }}

@@ -8,6 +8,41 @@ from calendar_review import comparison
 
 
 class ReviewBasisTest(RunnerCase):
+    def test_single_reason_shared_across_a_week(self):
+        self.adopt([session('Easy', day(1)), session('Long', day(3))],
+                   reason='Shared week purpose',local_only=True)
+        week = self.call('runner_week', start=day(0))
+        self.assertEqual(str(week).count('Shared week purpose'), 1)
+        self.assertEqual(len(week['shared_reasons'][0]['session_ids']), 2)
+
+    def test_monday_shares_sunday_once_but_standalone_week_is_self_contained(self):
+        from calendar_review import calendar_context
+        monday = date.today() + timedelta(days=14-date.today().weekday())
+        self.adopt([session('Easy', str(monday-timedelta(days=1)))], local_only=True)
+        combined = calendar_context(self.plan.s, monday)
+        week = combined['previous_calendar_week']
+        self.assertEqual(week['days'][-1]['reference'], 'yesterday')
+        self.assertEqual(week['plan_history'][0]['current']['reference'], 'yesterday.session')
+        self.assertEqual(combined['yesterday']['session']['name'], 'Easy')
+        standalone = calendar_context(self.plan.s, monday, include_yesterday=False)['previous_calendar_week']
+        self.assertNotIn('reference', standalone['days'][-1])
+        self.assertEqual(standalone['plan_history'][0]['current']['name'], 'Easy')
+        self.assertIsNone(standalone['plan_history'][0]['original'])
+
+    def test_week_limits_history_and_tracks_moves_across_week_boundaries(self):
+        self.adopt([session('Long',day(1)),session('Other',day(24))],local_only=True)
+        key=next(k for k,v in self.plan.s['sessions'].items() if v['name']=='Long')
+        self.adopt([dict(id=key,date=day(12))],reason='Travel',local_only=True)
+        current=self.call('runner_week',start=day(0))
+        self.assertEqual(current['changes'][0]['id'],key)
+        self.assertEqual(current['changes'][0]['to'],day(12))
+        self.assertNotIn('history',current)
+        for args in [dict(start=day(0)),dict(start=day(10)),dict(session_id=key)]:
+            report=self.call('runner_week',history=True,**args)
+            self.assertEqual([list(h['changes']) for h in report['history']],[[key],[key]])
+        with self.assertRaises(runner.CoachError):
+            self.call('runner_week',session_id=key)
+
     def test_week_retains_original_moves_and_cancellations(self):
         from calendar_review import calendar_context
         monday=date.today()+timedelta(days=7-date.today().weekday())
@@ -18,7 +53,11 @@ class ReviewBasisTest(RunnerCase):
         week=calendar_context(self.plan.s,monday+timedelta(days=7))['previous_calendar_week']
         record,=week['plan_history']
         self.assertEqual((record['original']['date'],record['original']['steps'][0]['value']), (str(monday),2700))
-        self.assertEqual(record['revisions'][0]['session']['steps'][0]['value'],1800)
+        self.assertNotIn('revisions',record)
+        self.assertEqual(record['change_count'],2)
+        history=self.call('runner_week',history=True,session_id=key)['history']
+        self.assertEqual(history[1]['changes'][key]['steps'][0]['value'],1800)
+        self.assertTrue(history[-1]['changes'][key]['removed'])
         self.assertEqual(record['status'],'cancelled')
         self.assertIsNone(week['recorded_km'])
         self.assertTrue(all(v['km'] is None for v in self.call('training_review',focus='recent_volume')['weeks']))
@@ -31,8 +70,10 @@ class ReviewBasisTest(RunnerCase):
                '<Abstract><AbstractText>'+abstract+'</AbstractText></Abstract></Article></MedlineCitation>'
                '</PubmedArticle></PubmedArticleSet>').encode()
         with patch('references.urllib.request.urlopen',side_effect=[
-                BytesIO(b'{"esearchresult":{"idlist":["111"]}}'),BytesIO(xml),BytesIO(xml)]), patch('references.time.sleep'):
+                BytesIO(b'{"esearchresult":{"idlist":["111"]}}'),BytesIO(xml),BytesIO(xml),BytesIO(xml)]), patch('references.time.sleep'):
             first,=self.call('search_research',training=['running'])['articles']
+            self.assertNotIn('abstract',first)
+            first=self.call('read_research_section',pmid='111',source='abstract')
             self.assertTrue(first['truncated'])
             part=self.call('read_research_section',pmid='111',source='abstract',offset=first['next_offset'])
         self.assertEqual(part['text'],'conclusion')
@@ -48,14 +89,16 @@ class ReviewBasisTest(RunnerCase):
         key=next(iter(self.plan.s['sessions']))
         self.api.activities=[dict(activityId=1,startTimeLocal=day(0)+' 09:00:00',duration=3900),
                              {'activityId':2}]
-        review=self.call('sync_runs')
+        synced=self.call('sync_runs')
+        self.assertEqual(synced['query']['skipped_records'], 1)
+        review=self.call('training_review')
         self.assertEqual(review['sync'],'partial')
         self.assertEqual(review['quality']['last_success'],before)
         self.assertEqual(review['quality']['last_query_attempt']['skipped_records'],1)
         self.assertFalse(review['quality']['checked_today'])
         self.call('match_runs',session_id=key,activity_ids=['1'])
         self.assertEqual(comparison(self.plan.s,date.today())['delta_seconds'],1200)
-        actual=review['latest'][0]
+        actual=self.call('training_review',focus='activities',filters={'start':day(0)})['activities'][0]
         self.assertEqual(actual['measurement_basis'],dict(duration_seconds=True,distance_km=False,
                          fit_status='not_checked',heart_rate='missing'))
         self.assertIsNone(self.call('training_review',focus='recent_volume')['recorded_km_change'])
@@ -123,12 +166,16 @@ class ReviewBasisTest(RunnerCase):
         full=b"""<article><front><article-meta><article-id pub-id-type="pmid">111</article-id></article-meta></front>
           <body><sec><title>Methods</title><p>Sample of recreational runners.</p></sec>
           <sec><title>Discussion</title><p>Fixture limitation.</p></sec></body></article>"""
-        with patch('references.urllib.request.urlopen',side_effect=[BytesIO(s) for s in (search,articles,full,full)]), patch('references.time.sleep'):
+        with patch('references.urllib.request.urlopen',side_effect=[BytesIO(s) for s in (search,articles,articles,full,full)]), patch('references.time.sleep'):
             results=self.call('search_research',training=['running'])['articles']
-            self.assertEqual([r['reading_status'] for r in results],['abstract_only','metadata_only'])
+            self.assertEqual([r['reading_status'] for r in results],['metadata_only','metadata_only'])
             args=dict(decision='maintain',version=self.plan.s['version'],reason='Individual recovery')
             cite=dict(pmid='111',population='recreational adults',limitation='small sample')
-            self.assertEqual(self.call('save_review',**args,research_citations=[cite])['sources'][0]['reading_status'],'abstract_only')
+            with self.assertRaises(runner.CoachError):
+                self.call('save_review',**args,research_citations=[cite])
+            abstract=self.call('read_research_section',pmid='111',source='abstract')
+            self.assertEqual(self.call('save_review',**args,research_citations=[
+                dict(cite,passage_id=abstract['passage_id'])])['sources'][0]['reading_status'],'abstract_only')
             with self.assertRaises(runner.CoachError):
                 self.call('save_review',**args,research_citations=[dict(cite,pmid='222')])
             toc=self.call('read_research_section',pmid='111')
@@ -139,7 +186,7 @@ class ReviewBasisTest(RunnerCase):
         self.assertEqual(part['title'],'Methods')
         with patch('references.urllib.request.urlopen',side_effect=TimeoutError):
             self.assertEqual(self.call('read_research_section',pmid='111',section=2)['status'],'full_text_unavailable')
-        draft=self.call('plan_preview',changes=[session('Easy',day(1),20)],version=self.plan.s['version'],
+        draft=self.call('plan_preview', save_draft=True,changes=[session('Easy',day(1),20)],version=self.plan.s['version'],
                         local_only=True,reason='Personal recovery',research_citations=[dict(cite,passage_id=part['passage_id'])])
         self.call('plan_accept',draft_key=draft['preview']['key'])
         stored=runner.Plan(self.path).s['history'][-1]

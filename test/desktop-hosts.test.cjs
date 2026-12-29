@@ -49,12 +49,25 @@ test('all packaged desktop entries share one plan across separate installs and p
   installClaude('install');
   installClaude('check');
   const claude = client(claudeDir, claudeConfig()['marathon-coach-demo']);
-  for (const host of [codex, gemini, claude]) {
+  const use = (host, name, args = {}) => host('tools/call', {name, arguments:args});
+  const select=(host,planner,revision)=>use(host,'coach_settings',{action:'planner',planner,revision,confirmed:true});
+  for(const host of [codex,gemini,claude]) host('initialize',{});
+  const before = use(claude, 'coach_settings');
+  assert.equal(before.planning.choice_required,true);
+  assert.throws(()=>use(codex, 'runner_profile',{availability:'Thursday'}),/Choose one primary platform/);
+  let revision=0;
+  for (const [host,name] of [[gemini,'antigravity'],[claude,'claude'],[codex,'codex']]) {
+    assert.equal(select(host,name,revision++).planning.planner,name);
     const init = host('initialize', {protocolVersion:'2025-06-18'});
     assert.equal(init.serverInfo.version, version);
-    assert.equal(init.instructions.includes('matching Cowork schedule'), host === claude);
+    assert.equal(/Cowork.*schedule/i.test(init.instructions), host === claude);
     const tools = host('tools/list', {}).tools;
     for (const row of require('./scenarios.json')) {
+      if (row.tool === null) {
+        assert.equal(row.id,'climate');
+        assert.ok(!tools.some(t=>['activity_conditions','weather_adaptation'].includes(t.name)));
+        continue;
+      }
       const tool = tools.find(tool=>tool.name===row.tool);
       assert.ok(tool,row.id);
       for (const [field,value] of Object.entries(row.args)) {
@@ -66,7 +79,6 @@ test('all packaged desktop entries share one plan across separate installs and p
     assert.match(init.instructions, /plan_preview/);
     assert.match(init.instructions, /plan_generate/);
   }
-  const use = (host, name, args = {}) => host('tools/call', {name, arguments:args});
   const future = days => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
   const first = future(8), next = future(9);
   const profile = use(codex, 'runner_profile', {availability:'Thursday'});
@@ -74,15 +86,50 @@ test('all packaged desktop entries share one plan across separate installs and p
     const plan = use(host, 'plan_generate', {version, local_only:true, changes, reason:'Schedule change'});
     assert.equal(plan.committed, true);
   }
-  generate(codex, profile.version, [{name:'Easy run', date:first, steps:[{kind:'run',unit:'seconds',value:1200}]}]);
-  const planned = use(gemini, 'runner_week', {start:first});
+  assert.equal(use(claude,'coach_settings').planning.planner,'codex');
+  generate(codex, profile.version, [{name:'Easy run', purpose:'Base', placement:'Before travel', priority:'key', date:first, steps:[{kind:'run',unit:'seconds',value:1200}]}]);
+  assert.throws(()=>use(claude,'today_advice'),/Primary platform: codex/);
+  assert.equal(use(claude,'morning_briefing').status,'disabled');
+  const decision = use(codex,'today_advice').coaching;
+  assert.equal(decision.next,'decide');
+  const today = {basis:decision.basis, action:'hold', recommendation:'Review first',reason:'No recent data'};
+  assert.throws(()=>use(claude,'save_review',{today}),/Primary platform: codex/);
+  assert.throws(()=>use(codex,'save_review',{today,version:profile.version}),/Invalid tool arguments/);
+  const approved = use(codex,'save_review',{today});
+  assert.equal(approved.next,'present');
+  assert.throws(()=>use(gemini,'today_advice'),/Primary platform: codex/);
+  assert.throws(()=>use(gemini,'runner_week'),/Primary platform: codex/);
+  const planned = use(codex, 'runner_week', {start:first});
   const session = planned.week[first][0];
+  assert.equal(planned.setup.planning.can_plan,true);
+  assert.throws(()=>generate(gemini,planned.version,[{id:session.id,date:next}]),/Primary platform: codex/);
+  assert.equal(select(gemini,'antigravity',revision++).planning.planner,'antigravity');
+  assert.equal(use(gemini,'today_advice').coaching.status,'stale');
+  assert.throws(()=>use(codex,'save_review',{today}),/Primary platform: antigravity/);
+  assert.throws(()=>generate(codex,planned.version,[{id:session.id,date:next}]),/Primary platform: antigravity/);
   generate(gemini, planned.version, [{id:session.id, date:next}]);
-  const changed = use(claude, 'runner_week', {start:first});
+  const changed = use(gemini, 'runner_week', {start:first});
   assert.deepEqual(changed.week[first], []);
-  assert.deepEqual(changed.week[next], [{...session, date:next}]);
-  assert.deepEqual(changed, use(codex, 'runner_week', {start:first}));
+  const revised=changed.week[next][0].rationale;
+  assert.equal(revised.original.purpose,'Base');
+  assert.equal(revised.current.priority,'key');
+  assert.equal(revised.needs_review,true);
+  assert.ok(!('revisions' in revised));
+  const history = use(gemini, 'runner_week', {history:true, session_id:session.id});
+  assert.equal(history.intent_history[session.id].at(-1).previous,first);
+  assert.deepEqual(changed.week[next], [{...session, date:next, rationale:revised}]);
+  const {setup,...shared}=changed;
+  assert.equal(setup.planning.planner,'antigravity');
+  const comparePlan=host=>{
+    const {setup,...plan}=use(host,'runner_week',{start:first});
+    assert.deepEqual(plan,shared);
+    assert.equal(setup.planning.can_plan,true);
+  };
+  assert.throws(()=>comparePlan(codex),/Primary platform: antigravity/);
+  select(codex,'codex',revision++);
+  comparePlan(codex);
+  select(gemini,'antigravity',revision++);
   installClaude('uninstall');
   assert.equal(claudeConfig()['marathon-coach-demo'], undefined);
-  assert.deepEqual(changed, use(gemini, 'runner_week', {start:first}));
+  comparePlan(gemini);
 });

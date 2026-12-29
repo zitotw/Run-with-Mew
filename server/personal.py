@@ -2,11 +2,13 @@
 from datetime import date, datetime, timedelta
 import hashlib
 import storage
+import workspace_state as workspace
+import planning
 from activity_sync import ActivitySync
-from publication_queue import PublicationQueue
-from insights import feedback_context, trends
+from publication_queue import PublicationQueue, outstanding
+from insights import assessment, review_feedback, trends
 from uuid import uuid4
-from run_analysis import number, visible_run
+from run_analysis import brief_run, number
 from calendar_review import covers, local_window, calendar_context, data_quality, total_or_unknown
 from publish import build, check, iso
 
@@ -20,13 +22,35 @@ class Plan(ActivitySync, PublicationQueue):
     def __init__(self,path):
         path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         self.path=path
-        check(path.exists() or not any(storage.backup(path,i).exists() for i in (1,2,3)),
-              'Runner file missing. Review backup_status and restore_backup before making changes.')
+        check(path.exists() or not storage.backups_exist(path),
+              'Runner file missing. Review coach_status (backups) and restore_backup before making changes.')
         self.s=storage.load(path) if path.exists() else dict(
             version=0,races=[],availability='',limits='',baseline='',goal='',season='',runs={},sessions={},matches={},
             history=[],feedback=[],registry={},queue=[],auto=True,account=None,sync='never',checked=None,method=None)
+        self.preferences = workspace.prefs(path)
+        if 'daily' in self.preferences:
+            self.s['daily'] = self.preferences['daily'].copy()
+        if self.s.get('publication_paused'):
+            self.s['auto'] = False
+        else:
+            self.s['auto'] = self.preferences.get('publishing', self.s['auto'])
+
+    def set_preferences(self, **values):
+        self.preferences = workspace.update_prefs(self.path, **values)
+
     def save(self):
-        storage.save(self.path, self.s)
+        if getattr(self,'activate_on_save',False):
+            workspace.activate(self.path)
+            self.preferences = workspace.prefs(self.path)
+            self.activate_on_save = False
+        if (self.path.parent / 'format.json').exists():
+            workspace.access(self.path.parent, write=True)
+            self.s['schema_version'] = 2
+        self.s.setdefault('schema_version',1)
+        data = self.s.copy()
+        if 'daily' in self.preferences:
+            data.pop('daily', None)
+        storage.save(self.path, data)
 
     def bind(self,api):
         uid=getattr(api,'profile_id',None)
@@ -49,32 +73,58 @@ class Plan(ActivitySync, PublicationQueue):
             iso(r['date'])
             check(r['name'].strip() and 0<float(r['km'])<=1000 and r['role'] in ('primary','secondary','practice'),"賽事需名稱、距離、角色")
         target = primary_race(races)
-        if any(self.s[field] != value for field, value in updates.items()):
-            if target != primary_race(self.s['races']) and self.s['season']:
+        scopes=[]
+        if 'races' in updates:
+            plain,book,scopes=planning.race_updates(self.s,races)
+            updates.update(races=plain,race_book=book)
+        if any(self.s.get(field) != value for field, value in updates.items()):
+            if 'race_book' in updates:
+                self.s.setdefault('race_history',[]).append(dict(at=now(),prior=planning.races(self.s),review=scopes))
+            if 'season' in scopes and self.s['season']:
                 self.s['history'].append(dict(at=now(), reason='主要目標變更', previous_season=self.s['season'],
                                               version=self.s['version']))
                 self.s['season'] = ''
             self.s.update(updates)
             self.s['version'] += 1
             self.save()
-        return {'version': self.s['version'], 'races': races, 'planning_mode': 'race' if target else 'weekly'}
-    def context(self,start):
-        start=iso(start)
-        days={str(start+timedelta(days=i)):[] for i in range(7)}
+        return {'version': self.s['version'], 'races': self.s['races'], 'race_catalog':planning.races(self.s), 'review':scopes, 'planning_mode': 'race' if target else 'weekly'}
+    def schedule(self, start, count):
+        days={str(start+timedelta(days=i)):[] for i in range(count)}
         for k,v in self.s['sessions'].items():
             if v['date'] in days and not v['removed']:
                 ids = self.s['matches'].get(k, [])
                 present = [i for i in ids if i in self.s['runs'] and not self.s['runs'][i].get('absent_since')]
-                days[v['date']].append(dict(v, skipped=k in self.s.get('skipped', {}), activities=present, missing_matched_ids=[i for i in ids if i not in present]))
-        return dict({k:self.s[k] for k in ('version','races','limits','availability','baseline','goal','season','method','sync','checked','auto')},
+                days[v['date']].append(dict(v, rationale=planning.rationale(self.s,k), skipped=k in self.s.get('skipped', {}), activities=present, missing_matched_ids=[i for i in ids if i not in present]))
+        return days
+    def context(self,start):
+        start=iso(start)
+        schedule = self.schedule(start, 7)
+        index = planning.day_index(self.s, schedule.keys())
+        result = dict({k:self.s[k] for k in ('version','limits','availability','baseline','goal','season','method','sync','checked','auto')},
                     planning_mode='race' if primary_race(self.s['races']) else 'weekly',
-                    week=days,feedback=feedback_context(self.s,date.today())['recent'],history=self.s['history'][-6:],pending=len(self.s['queue']))
+                    race_catalog=planning.races(self.s), week_plan=planning.weekly(self.s,start,index=index),
+                    week=schedule,pending=len(outstanding(self.s)))
+        if start.weekday():
+            following = start + timedelta(days=7-start.weekday())
+            other = planning.weekly(self.s, following, index=index)
+            if other:
+                result['next_week_plan'] = other
+        return result
     def prepare_draft(self,a,sources=None):
         check(self.s['availability'].strip(), "請先提供這週或平常可以跑步的時段")
         check(a['version'] == self.s['version'], "課表已更新，請先讀取最新版本")
-        check(a['reason'].strip() and len(a['changes'])<=100,"請說明調整原因，每次最多 100 堂")
+        check(a['reason'].strip() and len(a['changes'])<=512,"請說明調整原因，每次最多 512 堂")
         current=self.s['sessions'].copy();edited={}
         for r in a['changes']:
+            source = r.get('makeup_for')
+            if source:
+                original = current.get(source)
+                check(not r.get('id') and not r.get('remove') and original and not original['removed']
+                      and iso(original['date']) < date.today() and source in self.s.get('skipped', {})
+                      and not self.s['matches'].get(source), 'Confirm the missed workout before replacing it.')
+                check(not any(not row['removed'] and row.get('makeup_for') == source for row in current.values()),
+                      'This missed workout already has a replacement.')
+                r = dict({'name': original['name'], 'steps': original['steps']}, **r)
             key=r.get('id')
             if key:
                 old=current.get(key)
@@ -92,18 +142,60 @@ class Plan(ActivitySync, PublicationQueue):
                 steps = r.get('steps', previous.get('steps'))
                 build(name, 'preview', steps)
                 v=dict(id=key,date=r['date'],name=name,steps=steps,removed=False)
+                if source or previous.get('makeup_for'):
+                    v['makeup_for'] = source or previous['makeup_for']
             current[key]=edited[key]=v
-        dates=[v['date'] for v in current.values() if not v['removed']]
-        check(len(dates)==len(set(dates)),"同一天有重複課表")
-        d=dict(key=uuid4().hex,version=a['version'],changes=edited,reason=a['reason'],season=a.get('season',self.s['season']),
+        basis={key:{k:r[k] for k in planning.INTENT if k in r} for key,r in zip(edited,a['changes'])}
+        weeks=planning.weeks_in(a)
+        for key,reason in basis.items():
+            check('training_type' not in reason or reason['training_type'] in planning.TRAINING_TYPES,
+                  'Unknown planned training type')
+            check(all(s in current and s!=key for s in reason.get('related',[])),'Unknown related session')
+        planning.validate_calendar(current, weeks)
+        d=dict(basis=basis,weeks=weeks,version=a['version'],changes=edited,reason=a['reason'],season=a.get('season',self.s['season']),
                local_only=a.get('local_only',False),sources=sources or [])
         return dict(preview=d, publication_destination='garmin_connect' if self.s['auto'] and not d['local_only'] else 'local_only',
                     before={k:self.s['sessions'].get(k) for k in edited})
-    def draft(self,a,sources=None):
-        preview = self.prepare_draft(a, sources)
-        self.s['draft'] = preview['preview']
-        self.save()
-        return preview
+    def _draft_content(self, draft):
+        # Ignore generated IDs for new workouts only. Keep the reason tied to each workout.
+        rows = [(dict(row, id=key if key in self.s['sessions'] else None), draft.get('basis', {}).get(key, {}))
+                for key, row in draft['changes'].items()]
+        return dict(draft, key=None, changes=rows, basis=None)
+
+    def draft(self, a, sources=None):
+        result = self.prepare_draft(a, sources)
+        result['saved'] = a.get('save_draft') is True
+        if not result['saved']:
+            return result
+        candidate = result['preview']
+        prior = self.s.get('draft')
+        if prior and prior.get('key') and self._draft_content(prior) == self._draft_content(candidate):
+            result.update(preview=prior, before={k:self.s['sessions'].get(k) for k in prior['changes']})
+        else:
+            check(a.get('prior_key') == (prior or {}).get('key'),
+                  'Saved plan changed. Read runner_week draft plan and compare before replacing.')
+            candidate['key'] = uuid4().hex
+            self.s['draft'] = candidate
+            self.save()
+        return result
+
+    def saved_draft(self, kind):
+        if kind == 'method':
+            if self.s.get('method_key') and self.s.get('method_draft'):
+                return dict(status='saved', draft=self.s['method_draft'], key=self.s['method_key'])
+        elif kind == 'plan':
+            draft = self.s.get('draft')
+            if draft:
+                if not draft.get('key') or draft.get('version') != self.s['version'] or not self._current_dates(draft):
+                    return dict(status='stale')
+                return dict(status='saved', preview=draft)
+        return dict(status='no_draft')
+
+    def _current_dates(self, draft):
+        today = date.today()
+        return all(iso(row['date']) >= today and iso(self.s['sessions'].get(key, row)['date']) >= today
+                   for key, row in draft['changes'].items())
+
     def _set_pending_publication(self, key, pending):
         """A skipped workout holds its publication until the runner restores it."""
         queue = self.s['queue']
@@ -134,33 +226,78 @@ class Plan(ActivitySync, PublicationQueue):
         return dict(session_id=key, skipped=skipped, remote_scheduled_date=remote.get('date'),
                     remote_pending_review=bool(remote.get('pending')))
 
-    def set_publishing(self, enabled):
-        if enabled != self.s['auto']:
-            if not enabled:
-                self.s['queue'].clear()
-                self.s.pop('skipped_pending', None)
-            self.s['auto'] = enabled
-            self.s['version'] += 1
+    def set_publishing(self, enabled, reviewed=False):
+        paused = self.s.get('publication_paused',False)
+        if enabled and paused:
+            check(reviewed, 'Review the Garmin calendar before resuming publication.')
+            self.s.pop('publication_paused')
+            self.s['queue'][:] = [k for k in self.s['queue'] if self.s['registry'].get(k,{}).get('pending')]
+        if not enabled:
+            # Keep the journal and pause an authorized unfinished batch. Never start an old local plan.
+            suspended = self.s.setdefault('suspended_publications',[])
+            suspended[:] = list(dict.fromkeys(suspended+[k for k in self.s['queue']
+                if k in self.s.get('continuations',[]) and not self.s['registry'].get(k,{}).get('pending')]))
+            self.s['queue'][:] = [key for key in self.s['queue'] if self.s['registry'].get(key,{}).get('pending')]
+            self.s.pop('skipped_pending', None)
+        elif not paused:
+            for key in self.s.pop('suspended_publications',[]):
+                if (key in self.s['sessions'] and key not in self.s['queue']
+                        and key not in self.s.get('local_sessions',{})):
+                    self.s['queue'].append(key)
+        if paused:
+            self.s.pop('suspended_publications',None)
+        changed = enabled != self.s['auto']
+        self.s['auto'] = enabled
+        if self.preferences.get('publishing')!=enabled:
+            self.set_preferences(publishing=enabled)
+        if changed:
             self.save()
-        return dict(enabled=enabled, pending=len(self.s['queue']))
+        return dict(enabled=enabled, pending=len(outstanding(self.s)))
 
-    def adopt(self,key):
+    def adopt(self,key,local_only=False):
         d=self.s.get('draft')
-        check(d and d['key']==key and d['version']==self.s['version'],"草稿已過期，請重新預覽")
-        return self.commit(d)
-    def commit(self,d):
-        for k,v in d['changes'].items():
-            old=self.s['sessions'].get(k)
-            check(iso(v['date'])>=date.today() and (not old or iso(old['date'])>=date.today()),"草稿日期已過")
+        check(d and key and d.get('key')==key and d.get('version')==self.s['version'],"草稿已過期，請重新預覽")
+        # A saved proposal may have been prepared by an older client.
+        planning.validate_calendar(self.s['sessions'] | d['changes'], d.get('weeks', {}))
+        return self.commit(dict(d,local_only=local_only or d['local_only']), adopted=True)
+
+    def commit(self,d, *, adopted=False, detached=False, request=None):
+        check(self._current_dates(d), "草稿日期已過")
+        for key,item in d['changes'].items():
+            check(not self.s['registry'].get(key,{}).get('pending'),
+                  'Review the outstanding Garmin operation before editing this session.')
+            check(not self.s['matches'].get(key),'A workout has been matched. Review the plan before applying.')
+            source=item.get('makeup_for')
+            if source and not item['removed']:
+                check(source in self.s.get('skipped',{}) and not self.s['matches'].get(source),
+                      'The missed session changed. Recheck the proposed replacement.')
+        detached = detached or getattr(self, 'detached', False)
         for k, item in d['changes'].items():
             if item['removed'] or self.s['sessions'].get(k, {}).get('date') != item['date']:
                 self.s.get('skipped', {}).pop(k, None)
-            self._set_pending_publication(k, not d['local_only'])
+            self._set_pending_publication(k, not detached and not d['local_only'])
+            if d['local_only'] or detached or not self.s['auto']:
+                self.s.setdefault('local_sessions',{})[k] = 'not_connected' if detached and not d['local_only'] else 'explicit'
+            else:
+                self.s.get('local_sessions',{}).pop(k,None)
+        if 'suspended_publications' in self.s:
+            self.s['suspended_publications'] = [k for k in self.s['suspended_publications'] if k not in d['changes']]
+        continuation = set(self.s.get('continuations',[])) - d['changes'].keys()
+        if adopted or len(d['changes'])>5:
+            continuation.update(d['changes'])
+        self.s['continuations'] = [k for k in self.s['queue'] if k in continuation]
+        planning.remember(self.s,d,now())
         self.s['sessions'].update(d['changes'])
-        self.s.update(season=d['season'],version=self.s['version']+1,draft=None)
+        self.s.update(season=d['season'],version=self.s['version']+1)
+        if request:
+            self.s.setdefault('completed_seasons',{})[request] = dict(version=self.s['version'],count=len(d['changes']))
+        if adopted:
+            self.s['draft'] = None
+        else:
+            self.s.setdefault('draft',None)
         self.s['history'].append(dict(at=now(),reason=d['reason'],version=self.s['version'],changes=d['changes'],local_only=d['local_only'],sources=d.get('sources',[])))
         self.save()
-        return dict(committed=True,changed_sessions=len(d['changes']),version=self.s['version'],pending=len(self.s['queue']),local_only=d['local_only'])
+        return dict(committed=True,changed_sessions=len(d['changes']),version=self.s['version'],pending=len(outstanding(self.s)),local_only=d['local_only'])
     def set_hr_zones(self, args):
         method = args['method']
         if method == 'custom_bpm':
@@ -202,12 +339,19 @@ class Plan(ActivitySync, PublicationQueue):
         check(activity_id in self.s['runs'] and terrain in ('flat', 'unknown'), '請指定已同步活動')
         self.s.setdefault('terrain', {})[activity_id] = terrain
         self.save()
-        return visible_run(self.s, self.s['runs'][activity_id])
+        return dict(brief_run(self.s, self.s['runs'][activity_id]), terrain=terrain)
 
-    def record_feedback(self, day, note, scope=None, until=None):
+    def record_feedback(self, day, note, scope=None, until=None, resolves=None):
         iso(day)
         check(note.strip(), '回饋內容不能留白')
-        record = dict(date=day, note=note[:3000], at=now())
+        check(len(note)<=3000,'Split long feedback into separate entries to preserve the full text.')
+        record = dict(id=uuid4().hex,date=day, note=note, at=now())
+        if resolves:
+            prior = next((row for row in self.s['feedback'] if row.get('id') == resolves), None)
+            check(prior and prior.get('scope') in ('constraint','ongoing') and prior['date'] <= day
+                  and not any(row.get('resolves') == resolves for row in self.s['feedback']),
+                  'Choose an active constraint or ongoing note to resolve.')
+            record['resolves'] = resolves
         if scope:
             check(scope in ('temporary','ongoing','constraint'), 'Unknown feedback scope')
             record['scope'] = scope
@@ -219,10 +363,7 @@ class Plan(ActivitySync, PublicationQueue):
         self.save()
         return dict(status='saved', feedback=record, version=self.s['version'])
 
-    def review(self, focus=None):
-        today=date.today()
-        if focus in ('eight_weeks','twelve_weeks','year'):
-            return trends(self.s,today,{'eight_weeks':56,'twelve_weeks':84,'year':365}[focus])
+    def local_stats(self, today):
         runs=[r for r in self.s['runs'].values() if not r.get('absent_since')]
         absent=[r['start'][:10] for r in self.s['runs'].values() if r.get('absent_since')]
         weeks=[]
@@ -240,25 +381,41 @@ class Plan(ActivitySync, PublicationQueue):
                 runs=len(batch),km=round(km,2) if km is not None else None,
                 minutes=round(seconds/60) if seconds is not None else None,
                 longest_km=max((a['km'] for a in batch),default=0) if km is not None else None))
-        if focus is not None:
-            check(focus in ('last_week','recent_volume','yesterday'),'Unknown review period')
-            if focus=='recent_volume':
-                older, recent=weeks[-2:]
-                current=self.s['sync']=='ok' and (self.s['checked'] or '')[:10]==str(today)
-                comparable=current and all(w['local_history_covers_period'] and w['km'] is not None and 'km' not in w['cached_fields'] and not w['absent_count']
-                                           for w in (older,recent))
-                return dict(focus=focus, quality=data_quality(self.s,today), weeks=weeks,
-                            recorded_km_change=round(recent['km']-older['km'],2) if comparable else None)
-            facts=calendar_context(self.s,today,include_week=focus=='last_week')
+        used={i for ids in self.s['matches'].values() for i in ids}
+        candidates=[dict(session_id=k,date=v['date'],name=v['name'],possible_runs=[a['id'] for a in runs if a['start'][:10]==v['date'] and a['id'] not in used])
+            for k,v in self.s['sessions'].items() if not v['removed'] and k not in self.s.get('skipped',{}) and not self.s['matches'].get(k) and str(today-timedelta(days=14))<=v['date']<=str(today)]
+        return dict(weeks=weeks, match_candidates=candidates)
+
+    def review(self, focus=None, filters=None):
+        today=date.today()
+        if focus == 'activities':
+            from activity_search import search
+            return search(self.s, filters if filters is not None else {})
+        check(filters is None, "Filters require focus=activities")
+        if focus == 'runner_state':
+            return assessment(self.s,today)
+        if focus in ('eight_weeks','twelve_weeks','year'):
+            return trends(self.s,today,{'eight_weeks':56,'twelve_weeks':84,'year':365}[focus])
+        if focus in ('last_week', 'yesterday'):
+            facts=calendar_context(self.s,today,include_week=focus=='last_week',include_yesterday=focus=='yesterday')
             if focus=='last_week':
                 return dict(focus=focus,quality=facts['quality'],previous_calendar_week=facts['previous_calendar_week'])
             return dict(focus=focus,quality=facts['quality'],yesterday=facts['yesterday'],
-                        yesterday_runs=facts['yesterday_runs'],feedback=feedback_context(self.s,today)['recent'])
-        used={i for ids in self.s['matches'].values() for i in ids}
-        candidates=[dict(session_id=k,date=v['date'],name=v['name'],steps=v['steps'],possible_runs=[a['id'] for a in runs if a['start'][:10]==v['date'] and a['id'] not in used])
-            for k,v in self.s['sessions'].items() if not v['removed'] and k not in self.s.get('skipped',{}) and not self.s['matches'].get(k) and str(today-timedelta(days=14))<=v['date']<=str(today)]
-        return dict(**calendar_context(self.s,today), weeks=weeks,latest=[visible_run(self.s,r) for r in sorted(runs,key=lambda a:a['start'],reverse=True)[:20]],match_candidates=candidates,
-                    feedback=feedback_context(self.s,today)['recent'],sync=self.s['sync'],checked=self.s['checked'],last_analysis=self.s.get('analysis'),baseline=self.s['baseline'])
+                        yesterday_runs=facts['yesterday_runs'],feedback=review_feedback(self.s,today))
+        check(focus in (None, 'recent_volume'), 'Unknown review period')
+        stats = self.local_stats(today)
+        if focus == 'recent_volume':
+            weeks = stats['weeks']
+            older, recent = weeks[-2:]
+            current = self.s['sync']=='ok' and (self.s['checked'] or '')[:10]==str(today)
+            comparable = current and all(w['local_history_covers_period'] and w['km'] is not None
+                                         and 'km' not in w['cached_fields'] and not w['absent_count']
+                                         for w in (older,recent))
+            return dict(focus=focus, quality=data_quality(self.s,today), weeks=weeks,
+                        recorded_km_change=round(recent['km']-older['km'],2) if comparable else None)
+        return dict(**calendar_context(self.s,today), **stats,
+                    feedback=review_feedback(self.s,today),sync=self.s['sync'],checked=self.s['checked'],last_analysis=self.s.get('analysis'),baseline=self.s['baseline'])
+
     def match(self,k,ids,replace=False,cross_date_confirmed=False):
         sess=self.s['sessions'].get(k)
         check(sess and not sess['removed'] and (ids or replace) and all(
@@ -284,4 +441,4 @@ class Plan(ActivitySync, PublicationQueue):
             self.s['matches'][k] = matched
             self.s['version'] += 1
             self.save()
-        return dict(planned=sess,actual=[visible_run(self.s,self.s['runs'][i]) for i in matched])
+        return dict(planned=sess,actual=[brief_run(self.s,self.s['runs'][i]) for i in matched])

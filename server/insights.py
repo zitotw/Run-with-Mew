@@ -34,13 +34,20 @@ def trends(state, today, days):
 
 
 def feedback_context(state, today):
-    active = [r for r in state['feedback'] if r['date'] <= str(today)
+    resolved = {r['resolves'] for r in state['feedback'] if r.get('resolves') and r['date'] <= str(today)}
+    active = [r for r in state['feedback'] if r.get('id') not in resolved and r['date'] <= str(today)
               and (not r.get('until') or r['until'] >= str(today))]
     active = [r for r in active if r.get('scope')!='temporary' or r.get('until') or r['date']==str(today)]
     recurring = [r for r in active if r.get('scope') in ('ongoing','constraint')]
-    return dict(recent=sorted(active,key=lambda r:(r['date'],r.get('at','')))[-8:],
-                ongoing=recurring[-12:], limits=state['limits'], goal=state['goal'],
+    recent = [r for r in active if r.get('scope') not in ('ongoing','constraint')]
+    return dict(recent=sorted(recent,key=lambda r:(r['date'],r.get('at','')))[-8:],
+                ongoing=recurring, limits=state['limits'], goal=state['goal'],
                 baseline=state['baseline'], availability=state['availability'])
+
+
+def review_feedback(state, today):
+    context = feedback_context(state, today)
+    return context['ongoing'] + context['recent']
 
 
 def intervals(laps, steps=None, *, speed=True, hr=True):
@@ -81,3 +88,64 @@ def intervals(laps, steps=None, *, speed=True, hr=True):
     if all(s.get('pace_sec_km') and abs(s['meters'] - work[0]['meters']) <= work[0]['meters']*.05 for s in work):
         result['last_minus_first_sec_km'] = round(work[-1]['pace_sec_km'] - work[0]['pace_sec_km'],1)
     return result
+
+
+def observation_sources(state, note):
+    # Retain the relationship to evidence. Raw FIT points and text stay in their own records.
+    ids=note.get('sessions',[])
+    reports=note.get('feedback_ids',[])
+    known={row.get('id') for row in state['feedback']}
+    check(set(ids)<=state['sessions'].keys() and set(reports)<=known, 'Review the evidence references')
+    resolved={row['resolves'] for row in state['feedback'] if row.get('resolves')}
+    from daily_decision import effort
+    from hashlib import sha256
+    import json
+
+    sessions = {}
+    for key in ids:
+        matches = [rid for rid in state["matches"].get(key, []) if rid in state["runs"]
+                   and not state["runs"][rid].get("absent_since")]
+        evidence = dict(date=state["sessions"][key]["date"], matches=matches,
+                        skipped=key in state.get("skipped", {}))
+        if matches:
+            values = [effort(state, rid, state["runs"][rid]) for rid in matches]
+            evidence["measurements"] = sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+        sessions[key] = evidence
+    return dict(sessions=sessions, resolved=sorted(resolved.intersection(reports)))
+
+
+def observation(state, note):
+    from uuid import uuid4
+    check(note.get('text','').strip() and len(note['text'])<=800, 'Supply a short observation')
+    prior=note.get('supersedes')
+    if prior:
+        known=[item['observation'] for item in state['history'] if item.get('observation')]
+        check(any(row.get('id')==prior for row in known) and not any(row.get('supersedes')==prior for row in known),
+              'This observation changed. Review the current assessment.')
+    check(note.get('sessions') or note.get('feedback_ids') or (prior and note.get('withdrawn')),
+          'Link observations to session or feedback IDs')
+    check(not note.get('withdrawn') or prior,'Choose the observation to withdraw')
+    proof=observation_sources(state,note)
+    if note.get('outcome') in ('improved','not_improved'):
+        check(any(row['matches'] for row in proof['sessions'].values()),
+              'Outcome requires a verified matched activity')
+    return dict(note,id=uuid4().hex,evidence=proof)
+
+
+def assessment(state,today):
+    """Rebuild from current records. Coach observations are never copied into runner limits."""
+    history=[entry['observation'] for entry in state['history'] if entry.get('observation')]
+    replaced={entry.get('supersedes') for entry in history}
+    current=[]
+    for entry in history:
+        if entry['id'] in replaced or entry.get('withdrawn'):
+            continue
+        valid=observation_sources(state,entry)==entry.get('evidence')
+        view={k:v for k,v in entry.items() if k not in ('evidence','supersedes')}
+        if not valid:
+            view['outcome']='unknown'
+        current.append(dict(view,needs_review=not valid))
+    context=feedback_context(state,today)
+    return dict(runner_baseline=state['baseline'],limits=state['limits'],ongoing=context['ongoing'],
+                last_8_weeks=trends(state,today,56)['summary'],sync=state['sync'],
+                coverage=local_window(state),observations=current)

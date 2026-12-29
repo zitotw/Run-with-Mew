@@ -90,7 +90,7 @@ class CalendarCase(unittest.TestCase):
         return runner.dispatch(self.plan, op, args)
 
     def adopt(self, changes, reason='Fixture week', **kwargs):
-        draft = self.call('plan_preview', version=self.plan.s['version'], changes=changes, reason=reason, **kwargs)
+        draft = self.call('plan_preview', save_draft=True, version=self.plan.s['version'], changes=changes, reason=reason, **kwargs)
         result = self.call('plan_accept', draft_key=draft['preview']['key'])
         self.assertEqual(result['pending'], len(runner.Plan(self.path).s['queue']))
         if 'delivery' in result and 'pending' in result['delivery']:
@@ -112,7 +112,10 @@ class PublicationTest(RunnerCase):
         args = dict(version=self.plan.s['version'], changes=changes, reason='Next training block')
         generated = self.call('plan_generate', **args)
         self.assertEqual(generated['publication_destination'], 'garmin_connect')
-        self.assertEqual(generated['pending'], 0)
+        self.assertEqual(generated['pending'], 3)
+        self.assertEqual(generated['confirmed_count'],5)
+        self.assertNotIn('changes',generated)
+        self.assertEqual(self.call('publish_pending')['pending'],0)
         self.assertEqual(generated['delivery']['watch_receipt'], 'unknown')
         self.assertCountEqual(self.api.dates().values(), [s['date'] for s in changes])
         self.plan = runner.Plan(self.path)
@@ -163,7 +166,7 @@ class PublicationTest(RunnerCase):
         key, = self.plan.s['sessions']
         for skipped in (True, False):
             self.call('record_skipped_session', session_id=key, skipped=skipped)
-            draft = self.call('plan_preview', version=self.plan.s['version'],
+            draft = self.call('plan_preview', save_draft=True, version=self.plan.s['version'],
                               changes=[], reason='Season review', local_only=True)
             self.call('record_skipped_session', session_id=key, skipped=skipped)
             self.call('plan_accept', draft_key=draft['preview']['key'])

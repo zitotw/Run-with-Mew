@@ -58,7 +58,9 @@ class FirstPlanTest(unittest.TestCase):
         self.plan = runner.Plan(self.plan.path)
         self.generate(self.day)
         self.send.assert_not_called()
-        with patch.object(runner, "confirm", side_effect=AssertionError("unexpected test prompt")):
+        with patch.object(runner.subprocess, "run", side_effect=AssertionError("unexpected prompt")):
             runner.dispatch(self.plan, "publishing_preference", {"enabled": True})
+        self.connect.assert_not_called()
+        self.send.assert_not_called()
         self.generate(self.day + timedelta(days=1))
         self.send.assert_called_once()

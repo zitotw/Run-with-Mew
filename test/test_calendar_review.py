@@ -41,14 +41,15 @@ class ReviewTest(CalendarCase):
         self.call('sync_runs')
         self.assertEqual(self.call('runner_week')['hr_zones']['sport'], 'RUNNING')
         self.api.get_activity_hr_in_timezones = Mock(return_value=[dict(zoneNumber=2, secsInZone=300, zoneLowBoundary=111)])
-        zones = self.call('run_details', activity_id='12')['activity']['hr_zones']
+        zones = self.call('run_details', activity_id='12', detail='zones')['activity']['hr_zones']
         self.assertEqual(zones['source'], 'garmin_activity')
         self.assertEqual(zones['seconds'], {'zone2':300})
         self.api.get_heart_rate_zones.return_value = [profile('DEFAULT', 2)]
         self.assertEqual(self.call('get_hr_zones')['settings']['sport'], 'DEFAULT')
         self.call('set_hr_zones', method='custom_bpm', bounds_bpm=[90,110,130,150,170,190])
         self.assertEqual(self.call('get_hr_zones')['settings']['method'], 'custom_bpm')
-        self.assertNotEqual(self.call('run_details', activity_id='12')['activity']['hr_zones'].get('source'), 'garmin_activity')
+        custom = self.call('run_details', activity_id='12', detail='zones')['activity']['hr_zones']
+        self.assertNotEqual(custom.get('source'), 'garmin_activity')
         self.call('set_hr_zones', method='clear')
         self.api.get_heart_rate_zones.return_value = [profile('CYCLING', 4)]
         self.assertEqual(self.call('get_hr_zones')['status'], 'no_settings')
@@ -161,7 +162,8 @@ class ReviewTest(CalendarCase):
         for key,seconds in [('1',3000),('2',900)]:
             self.api.activities.append(dict(activityId=int(key),startTimeLocal=yesterday+' 07:00:00',
                                             duration=seconds,distance=4000,averageHR=140,elevationGain=99))
-        review = self.call('sync_runs')
+        self.assertEqual(self.call('sync_runs')['query']['awaiting_match'], 1)
+        review = self.call('training_review')
         self.assertEqual(review['yesterday']['status'],'awaiting_match')
         self.assertNotIn('delta_seconds',review['yesterday'])
         self.assertTrue(review['yesterday']['within_last_query'])
@@ -192,4 +194,4 @@ class ReviewTest(CalendarCase):
             persisted=runner.Plan(self.path)
             self.assertEqual(persisted.s['daily']['language'],'zh-Hant')
             self.plan.s['briefings']={'2026-01-02':'舊文字'}
-            self.assertEqual(self.call('briefing_history',start='2026-01-02',days=1)['briefings'][0]['message'],'舊文字')
+            self.assertEqual(self.call('briefing_history',start='2026-01-02',days=1,full=True)['briefings'][0]['message'],'舊文字')
