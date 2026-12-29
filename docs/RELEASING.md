@@ -22,7 +22,7 @@
 
 ## 候選分支
 
-推送至 `test/vX.Y.Z` 只執行建置和測試，分支名稱須與manifest版號相符。Python 3.13工作另核對建置提供的SHA-256及驗收報告。核對提交、三組工作和報告後才考慮合併。候選分支不建立標籤、草稿或Release。
+推送至 `test/vX.Y.Z` 只執行建置和測試，分支名稱須與manifest版號相符。候選分支用macOS 26 Intel，main及正式發布仍用macos-latest。三組Python和Node.js配對、依賴雜湊及測試條件相同。Python 3.13工作另核對建置提供的SHA-256及驗收報告。核對提交、三組工作和報告後才考慮合併。候選分支不建立標籤、草稿或Release。
 
 ## 正式發布
 
