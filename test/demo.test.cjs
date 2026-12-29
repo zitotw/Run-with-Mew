@@ -205,7 +205,9 @@ test('agent install from a clean git clone, survives removal of clone, preserves
   execute('git',['-C',repo,'add','.']);
   execute('git',['-C',repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
     '-c','commit.gpgsign=false','commit','-qm','fixture']);
-  execute('git',['clone','-q',repo,client]);
+  // Use Git transport as a remote clone would. Never hard-link the fixture's temporary pack files.
+  execute('git',['clone','--no-local','-q',repo,client]);
+  assert.equal(execute('git',['-C',client,'rev-parse','HEAD']), execute('git',['-C',repo,'rev-parse','HEAD']));
   const config=path.join(home,'Library/Application Support/Claude/claude_desktop_config.json');
   fs.mkdirSync(path.dirname(config),{recursive:true});
   const original={preferences:{theme:'example'},mcpServers:{old:{command:'example'}}};
