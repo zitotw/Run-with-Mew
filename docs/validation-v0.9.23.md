@@ -7,11 +7,16 @@
 - 候選版本 v0.9.23
 - 驗收層級 公開測試版
 - 已知阻斷問題 無
-- ZIP SHA-256 8d855aef3c26ed1b412c143ed72aaf8b9f5e9624f61663167a41279e59904138
+- ZIP SHA-256 fa105ecb2b5b7e8f6c026634a06df98ffa9340e29386a59e13cc1ff53aeadb06
 - 對照版本 首次基準
 - 對話範圍 full
 - 題庫版本 0.9.23-r4
 - 固定主要平台七天 待實測
+
+## 2026年12月30日更新README後重新建置
+
+- [合併後檢查](https://github.com/zitotw/Run-with-Mew/actions/runs/52573409367)與[首次手動發布](https://github.com/zitotw/Run-with-Mew/actions/runs/52690652773)因GitHub未分配到Apple Silicon執行環境而中止，未進入發布步驟。[Intel候選驗證](https://github.com/zitotw/Run-with-Mew/actions/runs/52691414546)三組環境均通過。手動發布改用macOS 26 Intel，保留每月Apple Silicon檢查。
+- 納入[最後一次雙語README更新](https://github.com/zitotw/Run-with-Mew/commit/b9ef569f280a900859bd364112c7a54912b34abb)。新ZIP共265,724位元組，核對57個檔案。只有根目錄與外掛內的兩份README變動，另55個檔案逐位元組相同。舊候選包的測試結果不替代新ZIP驗收。
 
 ## 2026年12月30日公開測試候選版
 
@@ -23,7 +28,7 @@
 
 ## 2026年12月30日診斷代碼欄位核對
 
-頁首候選ZIP共276,654位元組。已核對Google表單「診斷代碼」（diagnosis code）可預填範例代碼，未送出。三平台的主要、通知及版本受限狀態共9組封裝測試通過。沒有代碼就留白，訓練及診斷檔均未變更。隔離驗收通過360項Python與17項Node.js測試，無略過。
+當時的候選ZIP共276,654位元組。已核對Google表單「診斷代碼」（diagnosis code）可預填範例代碼，未送出。三平台的主要、通知及版本受限狀態共9組封裝測試通過。沒有代碼就留白，訓練及診斷檔均未變更。隔離驗收通過360項Python與17項Node.js測試，無略過。
 
 ## 2026年12月29日意見與問題回報（先前候選包）
 
