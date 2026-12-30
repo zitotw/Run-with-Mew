@@ -20,9 +20,9 @@ permissions:
   contents: read
 
 jobs:
-  # Candidate branches cover Intel Macs and avoid the ARM queue. Main and releases still use Apple Silicon.
+  # Keep Apple Silicon coverage on the monthly run. Use Intel for builds and releases while ARM capacity is limited.
   build:
-    runs-on: ${{ startsWith(github.ref, 'refs/heads/test/v') && 'macos-26-intel' || 'macos-latest' }}
+    runs-on: ${{ github.event_name == 'schedule' && 'macos-latest' || 'macos-26-intel' }}
     timeout-minutes: 15
     outputs:
       sha256: ${{ steps.package.outputs.sha256 }}
@@ -56,7 +56,7 @@ jobs:
 
   test:
     needs: build
-    runs-on: ${{ startsWith(github.ref, 'refs/heads/test/v') && 'macos-26-intel' || 'macos-latest' }}
+    runs-on: ${{ github.event_name == 'schedule' && 'macos-latest' || 'macos-26-intel' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
